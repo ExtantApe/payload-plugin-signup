@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (Unreleased)
+## 0.3.0 (2026-11-28)
 
 A minor version, not a patch: there are two new options, a sign-up request now takes at least 2 seconds by default, and a serverless host has to set one of the options. A `^0.2.0` range won't pick it up by itself. Steps for a site on 0.2.0 are in [the README](README.md#upgrading-from-020). A site with anything unique on `signup-requests` has to change it before it will start. Otherwise a request with a valid email and details is accepted or refused as before. See the upgrade notes below.
 
