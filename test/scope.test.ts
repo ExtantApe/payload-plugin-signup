@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { readSignupRequest, signupPlugin, submitSignup, verifySignup } from '../src/index.js'
 
-// A link works only on the site it was asked on (K5040): with `scopeField`, every token lookup also matches the site
+// A link works only on the site it was asked on: with `scopeField`, every token lookup also matches the site
 // from `scopeFor`. Made-up people at example.com, two made-up sites, on a throwaway in-memory database.
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -50,6 +50,7 @@ beforeAll(async () => {
       admin: { user: 'users' },
       plugins: [
         signupPlugin({
+          answerAfterMs: 500,
           fields: [{ name: 'name', type: 'text', required: true }],
           confirmShows: ['name'],
           access: { manage: (() => false) as never },
@@ -77,7 +78,7 @@ afterAll(async () => {
   await mongo?.stop()
 })
 
-describe('a sign-up link works only on its own site (K5040)', () => {
+describe('a sign-up link works only on its own site', () => {
   it('records the site it was asked on', async () => {
     const email = fresh()
     await submitSignup(payload, { email, details: { name: 'Made Up' } }, on('site-a'))

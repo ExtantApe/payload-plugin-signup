@@ -78,6 +78,7 @@ beforeAll(async () => {
       admin: { user: 'users' },
       plugins: [
         signupPlugin({
+          answerAfterMs: 500,
           fields: [
             { name: 'name', type: 'text', required: true },
             { name: 'country', type: 'text', required: true },

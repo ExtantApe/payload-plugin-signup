@@ -2,7 +2,75 @@
 
 Newest first.
 
-## 2026-11-22: token lookups match the site (K5040)
+## 2026-11-27: when the per-request unique check runs (K891)
+
+Suite: 176 tests before, 178 after (`npx vitest run`).
+
+- **The gap.** No test said whether a request turned away by the human check or a limit reads the indexes.
+- **Tests added** (`test/details.test.ts`, now 86), through `submitSignup` and the route (2). A failed or broken human check, a full site or address limit and a broken limiter give their usual refusal, with no index read, no watched database call and no log line from this check. With a unique index in place, an allowed request reads the indexes once and is refused the same way in six address states, after both limits and before the email limit, any watched lookup or write, or mail.
+- **Test changed.** The two-requests test for an index only the database has now expects the site and address limits to count each request.
+- **Skipped.** The built-in limiter in this ordering: the tests use stand-in limiters, and `test/builtin.test.ts` covers the built-in one.
+
+## 2026-11-27: unique indexes in the database, and blocks that refer back (K891)
+
+Suite: 164 tests before, 176 after (`npx vitest run`).
+
+- **The gaps.** The unique rule read the config only, and the one test with an index made in MongoDB sent a single request per state. No test sent two in a row. No test gave the config walk a block that leads back to itself.
+- **Tests added** (`test/details.test.ts`, now 84). With an index only the database has, two requests are refused the same way in six address states through `submitSignup` and the route, with transactions on and off, and nothing is looked up, written or mailed (2). A unique index on two fields, with a collation, hidden or with `prepareUnique` is refused, passes once dropped, and is refused again when added to a running site (4). A site with one doesn't restart, and the indexes the plugin and Payload make don't count (1). A collection that isn't there yet passes (1). A list that can't be read refuses every address alike and stops startup (1). A missing model on MongoDB refuses (1). A block that holds itself, and two that hold each other, are each read once (2).
+- **Test changed.** The old test with an index made in MongoDB now stands for an adapter whose indexes aren't read, using a stand-in adapter name, and still expects the same 503.
+- **Against 8ac248e** (this file on a separate copy): 11 of the 84 fail. The absent-collection test and the stand-in adapter test pass there, as expected. A probe there answered 202 then 503 with transactions, for new and unverified addresses.
+- **Mocked.** The unreadable list (error code 13), the missing model and the other adapter's name.
+- **Skipped.** SQL and PostgreSQL indexes, which aren't read. A database user without `listIndexes` for real. Hosted services that speak MongoDB's protocol, sharded clusters and replica sets with more than one member. A start with `disableDBConnect`. An index added between the read and the save. A cycle of blocks on a running site (the walk is tested on the config alone).
+
+## 2026-11-27: nothing on a request can be unique (K891)
+
+Suite: 155 tests before, 164 after (`npx vitest run`).
+
+- **The gap.** No test sent two requests in a row for one address with two unique fields. The second could answer differently by address.
+- **Tests added** (`test/details.test.ts`, now 72). On a site with two unique fields, started without `onInit`, the two requests answer the same for six address states through `submitSignup` and the route, with nothing saved (1). The site doesn't start with `onInit` on (1). Nine places a unique setting can be, checked on the finished config (9). An index made straight in MongoDB gets the same 503 for every state, before any lookup (1).
+- **Tests removed** (3). The quiet answer for a taken value in two entries, and a repeat keeping its own unique value: that setup is now refused. The two host hook tests stay, on a plain field.
+- **Against 7f56818** (this file on a separate copy): the two-request test fails because a new address is refused where an existing account gets the usual answer. The startup test fails because the site starts.
+- **Skipped.** An index made straight in an SQL database. A repeat of the same value against such an index can still differ by address, which is why it isn't supported.
+
+## 2026-11-27: a site's own refusal beside a taken value (K891)
+
+Suite: 153 tests before, 155 after (`npx vitest run`).
+
+- **The gap.** No test had the save fail for another reason after the check had seen a taken value.
+- **Tests added** (`test/details.test.ts`, now 63). A site's `beforeChange` hook that refuses, naming another field or the unique field, fails the same way with a taken value as with a free one (2). Both fail against f36bca6.
+- **Skipped.** Two unique fields taken at once. A failed save's effect on a caller's own transaction, which is Payload's behavior and is described in the README.
+
+## 2026-11-27: review follow-ups (K891)
+
+Suite: 147 tests before, 153 after (`npx vitest run`).
+
+- **Tests added.** In `test/details.test.ts` (now 61): a unique value held by another request, in six address states through `submitSignup` and the route (2); a `ValidationError` the check didn't foresee is still thrown (1); a caller's transaction under the MongoDB adapter's name and under another name, with the caller's own work kept (2). The second changes only the adapter's name, on MongoDB. In `test/answer.test.ts` (now 26): only listed log names and codes are repeated (1).
+- **Against dc11e78** (these two files on a separate copy): 4 of the 6 fail. The unforeseen-error test and the MongoDB caller's-transaction test pass there, as they should.
+- **SQLite probe, outside the suite** (local file, `@payloadcms/db-sqlite` 3.92.1 installed in a scratch copy). A caller's transaction that had written failed on dc11e78 and works now. A taken unique value raised `ValidationError` for a new address on dc11e78 with transactions on or off; now only with them off.
+- **Skipped.** A SQLite adapter in the suite, because it would add a dependency. A value taken between the check and the save. PostgreSQL.
+
+## 2026-11-27: requests that can't be accepted, and requests at the same moment (K891)
+
+Suite: 91 tests before, 147 after (`npx vitest run`).
+
+- **The gaps.** No test sent details that can't be accepted for each state of an address, or sent several requests for one address at once.
+- **Tests added** (`test/details.test.ts`, 56). Twelve kinds of details that can't be accepted, in six address states, through `submitSignup` and the route (24 tests): the same status, body, cookies, database calls, limit checks, logs and no email, with nothing changed. An email Payload won't save, for a new address and one past the limit, through both (2). Six unusual but accepted values in every state through both (12). The check saves nothing and runs no hook on a saved request, and a repeat keeping its own value in a unique field is still taken (2). Ten of the kinds with transactions off: same answer, nothing written (10). Six requests at once, five rounds, in five states (5), and a collision inside a caller's transaction left to the caller (1).
+- **Against 97eb1a5** (this file run on a separate copy): 38 of 56 fail. The 18 that pass are the 12 accepted-value tests, the saves-nothing and unique-field tests, and four same-moment states. The accepted-value, saves-nothing and unique-field tests check behavior that must hold on both. The unverified-request state fails there. The caller's-transaction test fails there only on its count of transactions begun.
+- **Changed.** The two tests in `answer.test.ts` that make saving fail now fail the commit, because the check begins a transaction of its own first.
+- **Skipped.** PostgreSQL and SQLite, localized fields, blocks and rich text in `fields`, and several server instances. With transactions off, the two kinds refused only when written aren't tested because the check doesn't cover them.
+
+## 2026-11-27: answer time, logs and tries made at the same moment (K891)
+
+Suite: 61 tests before, 91 after (`npx vitest run`).
+
+- **The gaps.** No test measured when a request was answered, looked at what a log line held, or made tries at the same moment.
+- **Tests added** (`test/answer.test.ts`, 25): five outcomes with a mailer that is quick, slow, failing and stuck, each answered no sooner than the set time and within 400 ms after it, with the same mail and stored requests as before; the same status and body through the route; the clock starting after the checks; a failed save held to the same time; a slow save never answered early; the default and bounds. `waitUntil`: once for every outcome, settling after the email, never rejecting, safe when it throws, and the warning without it. A late email failure. Every log call in the plugin with a stub error carrying a made-up address and name, and `safeError` on its own.
+- **Tests added** (`test/builtin.test.ts`, 5): bursts of 12 at limits of 1, 2 and 5, four rounds each, never over, with only allowed tries left counted; a burst of 10 for one email sending at most one; a count that fails refuses and leaves no try.
+- **Changed.** The other test configs set `answerAfterMs: 500` to keep the suite quick.
+- **Against 0.2.0** (`answer.test.ts` and `builtin.test.ts` run on a separate copy of 09b99f4): 28 of 38 fail. All 4 burst tests fail by going over the limit. The 10 that pass are 8 older tests, the slow-save test and the failed-count test, which hold on both. In the log tests for the two kinds of site check, 0.2.0 already left out the message, so they fail there only because no code is logged. Two others cover new code (the `safeError` helper and the refused-try log line).
+- **Skipped.** A real serverless host, real email, several server instances and timing over a network: none can run here. Timing is checked with margins, not statistically.
+
+## 2026-11-22: token lookups match the site
 
 Suite: 58 tests before, 61 after (`npx vitest run`).
 

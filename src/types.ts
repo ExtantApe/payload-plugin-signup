@@ -74,7 +74,8 @@ export type SignupPluginOptions = {
   users?: string
   /** Slugs. Defaults: `signup-requests`, `signup-settings` (a global), `signup-attempts`. */
   slugs?: { requests?: string; settings?: string; attempts?: string }
-  /** The request's details: plain Payload fields, validated by Payload and shown to staff. Email and password are built in. */
+  /** The request's details: plain Payload fields, validated by Payload and shown to staff. Email and password are built in.
+   * None can be `unique`: the site won't start. */
   fields?: Field[]
   /** Run at submit, in order. A refusal stops the request; a check that throws refuses it (fail closed). */
   checks?: Check[]
@@ -88,7 +89,7 @@ export type SignupPluginOptions = {
   emails?: Partial<Emails>
   /** Where links point. `verifyURL` gets the token; defaults use `serverURL`. */
   urls?: { verify?: (token: string) => string; signIn?: string; resetPassword?: string }
-  /** The site's rate limiter. Default: a built-in one that stores hashed keys only. */
+  /** The site's rate limiter. Default: a built-in one that stores hashed keys only. Yours must hold its limit when tries arrive at once. */
   rateLimit?: RateLimit
   /** Built-in limiter's limits per hour. Defaults: 5 per address, 3 per email, 200 site-wide, 20 verify attempts per address. */
   limits?: Partial<Record<LimitKind, number>>
@@ -122,6 +123,18 @@ export type SignupPluginOptions = {
   forceMode?: SignupMode | null
   /** Admin group. Default 'Sign-up'. */
   adminGroup?: string
+  /**
+   * How long a sign-up request takes to be answered, in milliseconds, whatever happened to it, so the time doesn't
+   * tell whether an address has an account or a request. Counted from after the site's checks. A whole number from
+   * 500 to 10000. Default 2000.
+   */
+  answerAfterMs?: number
+  /**
+   * Keeps a serverless host running until the work that outlives the answer (sending the email) is done: Vercel's
+   * `waitUntil`, or Next's `after`. It's called once for each request that gets past the address and site limits and
+   * the checks, with a promise that never rejects. Not needed on a server that stays running.
+   */
+  waitUntil?: (work: Promise<unknown>) => void
 }
 
 export type ResolvedSignup = Required<Pick<SignupPluginOptions, 'retentionDays' | 'verifyHours' | 'minPasswordLength' | 'adminGroup'>> & {
@@ -145,4 +158,6 @@ export type ResolvedSignup = Required<Pick<SignupPluginOptions, 'retentionDays' 
   scopeFor?: SignupPluginOptions['scopeFor']
   forceMode: SignupMode | null
   confirmShows: string[]
+  answerAfterMs: number
+  waitUntil?: SignupPluginOptions['waitUntil']
 }

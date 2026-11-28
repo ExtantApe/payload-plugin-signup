@@ -1,16 +1,16 @@
 import { createHash, randomBytes } from 'node:crypto'
 
-import { APIError, createLocalReq, type Payload, type PayloadRequest } from 'payload'
+import { APIError, createLocalReq, type CollectionSlug, type Payload, type PayloadRequest } from 'payload'
 
 import type { ID, Req, ResolvedSignup } from './types.js'
 
 /** A refusal the person sees, with a code for the site to branch on. */
-export class SignupError extends APIError<{ code: string }> {
+export class SignupError extends APIError<{ code: string; errors?: unknown[] }> {
   code: string
   /** `Set-Cookie` values from the site's checks, for the response that carries this refusal. */
   setCookies?: string[]
-  constructor(code: string, message: string, status = 400) {
-    super(message, status, { code }, true)
+  constructor(code: string, message: string, status = 400, errors?: unknown[]) {
+    super(message, status, { code, ...(errors ? { errors } : {}) }, true)
     this.code = code
   }
 }
@@ -19,6 +19,116 @@ export const signupOf = (payload: Payload): ResolvedSignup => {
   const o = payload.config.custom?.signup as ResolvedSignup | undefined
   if (!o) throw new Error('Sign-up: the plugin is not configured on this site.')
   return o
+}
+
+/**
+ * Where a collection's config asks the database to keep a field unique, by path. A block can hold itself, so each block
+ * is read once (`seen`). One used in several places is named at the first.
+ */
+function uniqueIn(payload: Payload, fields: unknown[], at = '', seen = new Set<unknown>()): string[] {
+  return (fields as Record<string, any>[]).flatMap((field) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const path = field.name ? `${at}${field.name}` : at.slice(0, -1)
+    const under = path ? `${path}.` : ''
+    // A block is written out in place, or named from the config's own list.
+    const blocks = ((field.blockReferences ?? field.blocks ?? []) as unknown[]).map((b) => (typeof b === 'string' ? (payload.blocks as Record<string, unknown> | undefined)?.[b] : b) as { slug: string; fields: unknown[] })
+    return [
+      ...(field.unique ? [path] : []),
+      ...uniqueIn(payload, field.fields ?? [], under, seen),
+      ...((field.tabs ?? []) as { name?: string; fields: unknown[] }[]).flatMap((tab) => uniqueIn(payload, tab.fields, tab.name ? `${under}${tab.name}.` : under, seen)),
+      ...blocks.flatMap((block) => {
+        if (seen.has(block)) return []
+        seen.add(block)
+        return uniqueIn(payload, block.fields, `${under}${block.slug}.`, seen)
+      }),
+    ]
+  })
+}
+
+/** MongoDB's code for listing the indexes of a collection that doesn't exist. */
+const NO_COLLECTION = 26
+
+type Index = { name?: string; unique?: unknown; prepareUnique?: unknown; clustered?: unknown }
+type Indexed = { indexes: (options: { readPreference: 'primary' }) => Promise<Index[]> }
+
+/**
+ * The indexes MongoDB itself keeps unique on a collection, or is being told to (`prepareUnique` already turns new
+ * duplicates away), apart from the one on `_id`. An index stays in the database after its setting leaves the config.
+ * Read from the primary each time, with no cache, so one just added counts at once. It runs outside any transaction,
+ * where MongoDB doesn't allow it. A collection that doesn't exist yet has none. If the list can't be read, this throws.
+ * Other adapters aren't read.
+ */
+async function uniqueInDatabase(payload: Payload, slug: string): Promise<string[]> {
+  if (payload.db.name !== 'mongoose') return []
+  let indexes: Index[]
+  try {
+    const model = (payload.db as unknown as { collections: Record<string, { collection: Indexed }> }).collections[slug]!
+    indexes = await model.collection.indexes({ readPreference: 'primary' })
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === NO_COLLECTION) return []
+    throw new Error(`Sign-up: couldn't read the indexes of "${slug}", so it can't tell whether the database keeps anything there unique. Check the database connection, and that its user may run \`listIndexes\`.`, { cause: error })
+  }
+  return indexes.filter((index) => index.name !== '_id_' && !index.clustered && (index.unique || index.prepareUnique)).map((index) => `index "${index.name}"`)
+}
+
+/**
+ * Nothing on sign-up requests may be unique, whoever added it. A request is saved for some addresses only, so a value
+ * the database holds just once would let a later request show which. Reads the config, then on MongoDB the indexes the
+ * database has. Throws, naming what it found.
+ */
+export async function refuseUnique(payload: Payload): Promise<void> {
+  const { requests } = signupOf(payload)
+  const config = payload.collections[requests as CollectionSlug]!.config
+  const refusal = (found: string) => new Error(`Sign-up: nothing on "${requests}" can be unique, because it would show which addresses have accounts. ${found}`)
+  const configured = [...uniqueIn(payload, config.fields), ...(config.indexes ?? []).filter((index) => index.unique).map((index) => `index on ${index.fields.join(' + ')}`)]
+  if (configured.length) throw refusal(`Found: ${configured.join(', ')}. Remove \`unique\`, and drop its index from the database.`)
+  const indexed = await uniqueInDatabase(payload, requests)
+  if (indexed.length) throw refusal(`Found in the database: ${indexed.join(', ')}. Drop each one there: removing \`unique\` from the config can leave its index behind.`)
+}
+
+/** The error names a log line may repeat: JavaScript's, Payload's, the database layers' and this plugin's. */
+const SAFE_NAMES = new Set(
+  [
+    'Error TypeError RangeError ReferenceError SyntaxError URIError EvalError AggregateError AbortError TimeoutError',
+    'APIError AuthenticationError Forbidden NotFound QueryError ValidationError SignupError',
+    'MongoError MongoServerError MongoNetworkError MongoNetworkTimeoutError MongoServerSelectionError MongoTransactionError MongoBulkWriteError MongoWriteConcernError MongoRuntimeError',
+    'MongooseError MongooseServerSelectionError CastError DocumentNotFoundError VersionError StrictModeError BSONError',
+    'DatabaseError DrizzleError DrizzleQueryError LibsqlError FetchError',
+  ].join(' ').split(' '),
+)
+/** The codes it may repeat: the network's, mail libraries', SQLite's and MongoDB's. */
+const SAFE_CODES = new Set<unknown>([
+  ...[
+    'ECONNREFUSED ECONNRESET ECONNABORTED ETIMEDOUT ENOTFOUND EAI_AGAIN EPIPE EHOSTUNREACH ENETUNREACH EADDRINUSE ENOENT EACCES EPERM EMFILE',
+    'EAUTH ECONNECTION EENVELOPE EMESSAGE ESOCKET ETLS EDNS EPROTOCOL ESTREAM ECONFIG ENOAUTH EOAUTH2',
+    'SQLITE_BUSY SQLITE_LOCKED SQLITE_ERROR SQLITE_CONSTRAINT SQLITE_CONSTRAINT_UNIQUE SQLITE_READONLY SQLITE_FULL SQLITE_IOERR',
+    'UND_ERR_CONNECT_TIMEOUT UND_ERR_HEADERS_TIMEOUT UND_ERR_SOCKET',
+  ].join(' ').split(' '),
+  2, 6, 7, 13, 18, 50, 89, 91, 112, 121, 189, 244, 251, 262, 10107, 11000, 11001, 11600, 11602, 13435,
+])
+
+/**
+ * What a log line may say about an error: its name and a code, such as `ECONNREFUSED` or `11000`. Never its message,
+ * stack or other properties, which can quote an email address, a name or what someone typed. A name or code can be
+ * made from those too, so only listed ones are repeated. An unlisted name is logged as `Error` with no code, and an
+ * unlisted code is left out.
+ */
+export function safeError(error: unknown): { name: string; code?: string | number } {
+  const read = (key: 'name' | 'code'): unknown => {
+    try {
+      return (error as Record<string, unknown> | null | undefined)?.[key]
+    } catch {
+      return undefined
+    }
+  }
+  const name = read('name')
+  if (typeof name !== 'string' || !SAFE_NAMES.has(name)) return { name: 'Error' }
+  const code = read('code')
+  return { name, ...(SAFE_CODES.has(code) ? { code: code as string | number } : {}) }
+}
+
+/** Wait until `performance.now()` reaches `time`. A timer can fire a little early, so it checks again. */
+export async function waitUntilTime(time: number): Promise<void> {
+  for (let left = time - performance.now(); left > 0; left = time - performance.now()) await new Promise((resolve) => setTimeout(resolve, Math.ceil(left)))
 }
 
 export const normalizeEmail = (email: unknown) => (typeof email === 'string' ? email.trim().toLowerCase() : '')
@@ -63,6 +173,26 @@ export async function transaction<T>(payload: Payload, req: Req | undefined, fn:
   } catch (error) {
     if (id) await payload.db.rollbackTransaction(id).catch(() => undefined)
     throw error
+  }
+}
+
+export const isWriteConflict = (error: unknown) => {
+  const e = error as { code?: unknown; hasErrorLabel?: (label: string) => boolean } | null | undefined
+  return e?.code === 112 || e?.hasErrorLabel?.('TransientTransactionError') === true
+}
+
+/**
+ * Run a transaction again when the database turned it away because another one was writing the same document. `run`
+ * must be a whole transaction of its own, so a failed try has saved nothing. It gives up after ten tries.
+ */
+export async function retryWriteConflict<T>(run: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await run()
+    } catch (error) {
+      if (tries >= 10 || !isWriteConflict(error)) throw error
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * Math.min(10 * tries, 50)))
+    }
   }
 }
 
