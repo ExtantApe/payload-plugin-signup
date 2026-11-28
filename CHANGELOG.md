@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 (2026-11-28)
+
+Shorter README and changelog. No code changes, and nothing for a host to do after 0.3.0.
+
+Tested: the full suite (178 tests), the typecheck and the leak check. Not tested: a host app.
+
 ## 0.3.0 (2026-11-28)
 
 This release includes security fixes, so a site on 0.2.0 should upgrade. It's a minor version: there are two new options, a sign-up request now takes at least 2 seconds by default, and a serverless host has to set one of the options. A `^0.2.0` range won't pick it up, so change the version yourself, then follow [the upgrade steps in the README](README.md#upgrading-from-020).
