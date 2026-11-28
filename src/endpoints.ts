@@ -1,7 +1,7 @@
 import type { Endpoint, PayloadRequest } from 'payload'
 
 import { currentMode, readSignupRequest, type RequestDetail, submitSignup, verifySignup } from './flow.js'
-import { SignupError } from './util.js'
+import { safeError, SignupError } from './util.js'
 
 /** A JSON answer. `setCookies` are the cookies the site's checks asked for, set on this response. */
 const json = (body: unknown, status = 200, setCookies: string[] = []) => {
@@ -11,7 +11,7 @@ const json = (body: unknown, status = 200, setCookies: string[] = []) => {
 }
 const failure = (error: unknown, req: PayloadRequest) => {
   if (error instanceof SignupError) return json({ error: { code: error.code, message: error.message } }, error.status, error.setCookies)
-  req.payload.logger.error({ err: error, msg: 'signup: request failed' })
+  req.payload.logger.error({ err: safeError(error), msg: 'signup: request failed' })
   return json({ error: { code: 'error', message: 'Something went wrong. Please try again later.' } }, 500)
 }
 const body = async (req: PayloadRequest): Promise<Record<string, unknown>> => {
@@ -97,7 +97,7 @@ export const signupEndpoints: Endpoint[] = [
         return page('Confirm your email', confirmForm(req, token, await readSignupRequest(req.payload, { token }, req)))
       } catch (error) {
         if (error instanceof SignupError && error.code === 'badLink') return page('That didn\'t work', `<p>${escape(error.message)}</p>`, 400)
-        if (!(error instanceof SignupError)) req.payload.logger.error({ err: error, msg: 'signup: request not readable for the confirm page' })
+        if (!(error instanceof SignupError)) req.payload.logger.error({ err: safeError(error), msg: 'signup: request not readable for the confirm page' })
         // Too many tries or a lookup that broke: the form still works, without the summary.
         return page('Confirm your email', confirmForm(req, token))
       }
@@ -138,7 +138,7 @@ export const signupEndpoints: Endpoint[] = [
           // A short password came back from verifySignup, which already counted this try. A mismatch never reached
           // it, so that read counts, and the page can't be used to read past the limit.
           const shown = await readSignupRequest(req.payload, { token: b.token }, req, { countAttempt: error.code === 'passwordMismatch' }).catch((e) => {
-            if (!(e instanceof SignupError)) req.payload.logger.error({ err: e, msg: 'signup: request not readable for the confirm page' })
+            if (!(e instanceof SignupError)) req.payload.logger.error({ err: safeError(e), msg: 'signup: request not readable for the confirm page' })
             return null
           })
           return page('Confirm your email', `<p role="alert" class="error">${escape(message)}</p>${confirmForm(req, String(b.token ?? ''), shown)}`, 400)

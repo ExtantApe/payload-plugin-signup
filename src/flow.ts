@@ -1,8 +1,10 @@
-import type { CollectionSlug, Payload, Where } from 'payload'
+import { randomUUID } from 'node:crypto'
+
+import { beforeChangeTraverseFields, beforeValidateTraverseFields, deepCopyObjectSimple, ValidationError, type CollectionSlug, type Payload, type PayloadRequest, type Where } from 'payload'
 
 import type { ID, LimitKind, Req, SignupMode } from './types.js'
 import { MODES } from './types.js'
-import { asReq, cookiesOf, withOwnResponseHeaders, hashKey, hashToken, idOf, newToken, normalizeEmail, requestFor, signupOf, SignupError, transaction, validEmail } from './util.js'
+import { asReq, cookiesOf, withOwnResponseHeaders, hashKey, hashToken, idOf, newToken, normalizeEmail, isWriteConflict, refuseUnique, requestFor, retryWriteConflict, safeError, signupOf, SignupError, transaction, validEmail, waitUntilTime } from './util.js'
 
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const sys = { overrideAccess: true, depth: 0 } as const
@@ -30,7 +32,7 @@ export async function currentMode(payload: Payload): Promise<{ mode: SignupMode;
       mode === 'invite-only' ? settings?.inviteOnlyMessage || 'Sign-up is by invitation for now.' : mode === 'closed' ? settings?.closedMessage || 'Sign-up is closed for now.' : null
     return { mode, message }
   } catch (error) {
-    payload.logger.error({ err: error, msg: 'signup: settings not readable, so sign-up is closed' })
+    payload.logger.error({ err: safeError(error), msg: 'signup: settings not readable, so sign-up is closed' })
     return { mode: 'closed', message: 'Sign-up is closed for now.' }
   }
 }
@@ -43,15 +45,31 @@ async function allowed(payload: Payload, kind: LimitKind, key: string, req: Req)
   const o = signupOf(payload)
   try {
     if (o.rateLimit) return (await o.rateLimit(kind, key, req)) === true
-    const keyHash = hashKey(payload.secret, kind, key)
-    const since = new Date(Date.now() - HOUR).toISOString()
-    const { totalDocs } = await payload.count({ collection: o.attempts as CollectionSlug, where: { and: [{ kind: { equals: kind } }, { keyHash: { equals: keyHash } }, { at: { greater_than: since } }] }, overrideAccess: true })
-    if (totalDocs >= o.limits[kind]) return false
-    await payload.create({ collection: o.attempts as CollectionSlug, data: { kind, keyHash, at: new Date().toISOString() } as never, ...sys })
-    return true
+    return await countTry(payload, kind, hashKey(payload.secret, kind, key), o.limits[kind])
   } catch (error) {
-    payload.logger.error({ err: error, msg: `signup: rate limit (${kind}) not checked, so refused` })
+    payload.logger.error({ err: safeError(error), msg: `signup: rate limit (${kind}) not checked, so refused` })
     return false
+  }
+}
+
+/**
+ * The built-in limiter. It saves the try first and counts afterwards, so tries made at the same moment see each other
+ * and no more than `limit` are allowed in an hour. A refused try is removed, so it doesn't count later. In a burst
+ * right at the limit, tries can see each other before they're removed, so more may be refused than needed.
+ */
+async function countTry(payload: Payload, kind: LimitKind, keyHash: string, limit: number): Promise<boolean> {
+  const collection = signupOf(payload).attempts as CollectionSlug
+  const mine = (await payload.create({ collection, data: { kind, keyHash, at: new Date().toISOString() } as never, ...sys })) as Doc
+  let admitted = false
+  try {
+    const since = new Date(Date.now() - HOUR).toISOString()
+    const { totalDocs } = await payload.count({ collection, where: { and: [{ kind: { equals: kind } }, { keyHash: { equals: keyHash } }, { at: { greater_than: since } }] }, overrideAccess: true })
+    admitted = totalDocs <= limit
+    return admitted
+  } finally {
+    // A try that can't be removed stays counted for the hour, which only refuses more.
+    if (!admitted)
+      await payload.delete({ collection, id: mine.id as ID, ...sys }).catch((error: unknown) => payload.logger.error({ err: safeError(error), msg: `signup: a refused try (${kind}) was not removed` }))
   }
 }
 
@@ -63,7 +81,7 @@ async function send(payload: Payload, to: string, build: () => Promise<{ subject
     const mail = await build()
     await payload.sendEmail({ to, subject: mail.subject, html: mail.html, text: mail.text })
   } catch (error) {
-    payload.logger.error({ err: error, msg: 'signup: an email was not sent' })
+    payload.logger.error({ err: safeError(error), msg: 'signup: an email was not sent' })
   }
 }
 
@@ -74,6 +92,88 @@ const urls = (payload: Payload) => {
     verify: (token: string) => o.urls?.verify?.(token) ?? `${origin(payload)}/api/signup/verify?token=${encodeURIComponent(token)}`,
     signIn: o.urls?.signIn ?? `${origin(payload)}/admin/login`,
     reset: o.urls?.resetPassword ?? `${origin(payload)}/admin/forgot`,
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Checking a request before the address is looked up
+
+const badDetails = (errors?: { path: string; label?: unknown }[]) => {
+  const labels = [...new Set((errors ?? []).map((e) => (typeof e.label === 'string' ? e.label.replace(/^Details > /, '') : '')).filter(Boolean))]
+  return new SignupError('details', labels.length ? `Please check these details and try again: ${labels.join(', ')}.` : 'Please check the details you entered, then try again.', 400, errors)
+}
+
+/** Errors that mean the database can't hold a value: Mongoose's casting and validation, and BSON's encoding. */
+const UNSTORABLE = ['ValidationError', 'CastError', 'BSONError']
+
+/** The Mongoose model behind a collection, on MongoDB only. */
+const mongooseModel = (payload: Payload, slug: string) => {
+  const Model = (payload.db as unknown as { collections?: Record<string, (new (data: Doc) => { validate: () => Promise<unknown> }) | undefined> }).collections?.[slug]
+  return typeof Model?.prototype?.validate === 'function' ? { validate: (data: Doc) => new Model(data).validate() } : undefined
+}
+
+/**
+ * Check a request the way saving it would, without saving it, so what can't be stored is refused the same way whatever
+ * the address's state. First Payload's own steps for the `email` and `details` fields (hooks and validators included),
+ * on a copy. Then, where the database has transactions, the result is written under a made-up address in a transaction
+ * that is always rolled back: that finds what only the database layer refuses. No collection hooks run.
+ *
+ * Inside a caller's own transaction, only MongoDB gets that write. An SQL database can make a second transaction wait
+ * for the caller's, or turn it away, and the check never writes in the caller's.
+ */
+async function checkRequest(payload: Payload, req: PayloadRequest, request: { email: string; details: Record<string, unknown> } & Record<string, unknown>): Promise<void> {
+  const o = signupOf(payload)
+  const collection = payload.collections[o.requests as CollectionSlug]!.config
+  const fields = collection.fields.filter((field) => 'name' in field && (field.name === 'email' || field.name === 'details'))
+  const data = deepCopyObjectSimple(request) as Doc
+  const errors: { path: string; label?: unknown; message: string }[] = []
+  const mergeLocaleActions: (() => Promise<void> | void)[] = []
+  const args = {
+    collection,
+    context: { ...req.context },
+    data,
+    doc: {},
+    fields,
+    global: null,
+    operation: 'create' as const,
+    overrideAccess: true,
+    parentIndexPath: '',
+    parentIsLocalized: false,
+    parentPath: '',
+    parentSchemaPath: '',
+    req,
+    siblingData: data,
+    siblingDoc: {},
+  }
+  await withOwnResponseHeaders(req, async () => {
+    await beforeValidateTraverseFields({ ...args, docForHooks: {} } as never)
+    await beforeChangeTraverseFields({ ...args, docWithLocales: {}, errors, fieldLabelPath: '', mergeLocaleActions, siblingDocWithLocales: {} } as never)
+  })
+  if (errors.some((e) => e.path === 'email')) throw new SignupError('email', 'Please enter a valid email address.')
+  if (errors.length) throw badDetails(errors)
+  for (const merge of mergeLocaleActions) await merge()
+
+  const standIn = { ...data, email: `check-${randomUUID()}@example.com` }
+  const apart = !req.transactionID || payload.db.name === 'mongoose'
+  const id = (apart ? await payload.db.beginTransaction?.() : undefined) ?? undefined
+  try {
+    if (id) await payload.db.create({ collection: o.requests as CollectionSlug, data: standIn, req: { transactionID: id } as never })
+    // Without transactions nothing is written. On MongoDB, the model checks that each value can be cast.
+    else await mongooseModel(payload, o.requests)?.validate(standIn)
+  } catch (error) {
+    // A collision with another write got as far as the database, so the values can be held. What happens next is the
+    // real save's to decide.
+    if (isWriteConflict(error)) return
+    // `refuseUnique` found nothing, so this is an index it doesn't read (not MongoDB), or one added since. Refused here,
+    // before the address is looked up, so the real save isn't left to meet it for some addresses only.
+    if (error instanceof ValidationError) {
+      payload.logger.error({ err: safeError(error), msg: 'signup: the database keeps something on sign-up requests unique, which sign-up does not allow. Drop that index.' })
+      throw new SignupError('checkFailed', 'We couldn\'t take your request just now. Please try again later.', 503)
+    }
+    if (UNSTORABLE.includes(safeError(error).name)) throw badDetails()
+    throw error
+  } finally {
+    if (id) await payload.db.rollbackTransaction(id).catch((error: unknown) => payload.logger.error({ err: safeError(error), msg: 'signup: the check of a request was not rolled back' }))
   }
 }
 
@@ -96,9 +196,12 @@ export type SignupInput = {
  * Take a sign-up request. No account and no password yet: the account is made when the address's owner confirms
  * and chooses a password (`verifySignup`), so nobody can set up an account under someone else's address.
  *
- * Refusals the person can act on (mode, a bad email, a site check, too many tries) throw a `SignupError`.
+ * Refusals the person can act on (mode, a bad email, details that can't be accepted, a site check, too many tries)
+ * throw a `SignupError`. Email and details are checked before the address is looked up.
  * Everything else ends in the same `{ ok: true }` and an email, whether the address is new, already has an
- * account, or is already waiting: the form never tells. Each case does the same lookups.
+ * account, or is already waiting: the form never tells. Each case does the same lookups, and answers after the same
+ * time, `answerAfterMs`, without waiting for the email. An email still sending then carries on; a serverless host
+ * must give `waitUntil` so it isn't cut off.
  *
  * Cookies the checks ask for come back as `setCookies`, on the result or on the refusal (`SignupError`), for the
  * response. Sign-up's own endpoint sets them; a site's own form should too.
@@ -115,13 +218,22 @@ export async function submitSignup(payload: Payload, input: SignupInput, req: Re
     try {
       human = (await o.verifyHuman({ token: input.humanToken, address, req: r })) === true
     } catch (error) {
-      payload.logger.error({ err: error, msg: 'signup: the human check failed, so refused' })
+      payload.logger.error({ err: safeError(error), msg: 'signup: the human check failed, so refused' })
     }
     if (!human) throw new SignupError('human', 'Please confirm you\'re a person, then try again.')
   }
   // Without a known address, every such request shares one "unknown" count rather than skipping the limit.
   if (!(await allowed(payload, 'site', 'all', r)) || !(await allowed(payload, 'address', address ?? 'unknown', r)))
     throw new SignupError('busy', 'Too many sign-up requests right now. Please try again in an hour.', 429)
+  // Again here, because a site can start without running `onInit`, and an index can be added to the database while it
+  // runs. It comes after the human check and the limits, so a request they turn away never reads the indexes, and
+  // before the email is read, so nothing is looked up or saved by address first.
+  try {
+    await refuseUnique(payload)
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: every sign-up request is refused, because something on sign-up requests is unique, or its indexes can\'t be read. Check the config and the database\'s indexes.' })
+    throw error
+  }
 
   const email = normalizeEmail(input.email)
   if (!validEmail(email)) throw new SignupError('email', 'Please enter a valid email address.')
@@ -142,7 +254,7 @@ export async function submitSignup(payload: Payload, input: SignupInput, req: Re
       result = (await withOwnResponseHeaders(r, () => check({ data: details, answers, email, req: r, payload }))) ?? {}
       setCookies.push(...cookiesOf(result.setCookies))
     } catch (error) {
-      payload.logger.error({ err: { name: (error as Error)?.name }, msg: 'signup: a site check failed, so refused' })
+      payload.logger.error({ err: safeError(error), msg: 'signup: a site check failed, so refused' })
       throw withCookies(new SignupError('checkFailed', 'We couldn\'t take your request just now. Please try again later.', 503))
     }
     if (result.refuse) throw withCookies(new SignupError('refused', result.refuse))
@@ -153,41 +265,90 @@ export async function submitSignup(payload: Payload, input: SignupInput, req: Re
   const scope = o.scopeField ? await (o.scopeFor?.(r) ?? null) : null
   if (o.scopeField && (scope === null || scope === undefined)) throw withCookies(new SignupError('closed', 'Sign-up is closed for now.', 403))
 
-  // Per-email limit: past it, quietly do nothing (the same answer as any other request).
-  if (!(await allowed(payload, 'email', email, r))) return taken()
+  // Before anything that depends on the address: a request that couldn't be saved is refused here, in every case.
+  try {
+    await checkRequest(payload, r, { email, status: 'unverified', details, ...(o.scopeField ? { [o.scopeField]: scope } : {}) })
+  } catch (error) {
+    throw error instanceof SignupError ? withCookies(error) : error
+  }
 
+  // From here on, what happens depends on the address, so the time to the answer mustn't. The clock starts now, after
+  // the checks, so a slow check can't use it up.
+  const answerAt = performance.now() + o.answerAfterMs
   const token = newToken()
-  const outcome = await transaction(payload, r, async (tx) => {
-    const rq = asReq(payload, tx)
-    // The same three lookups in every case, so the answer's timing says little about the address.
-    const existing = ((await payload.find({ collection: o.users as CollectionSlug, where: { email: { equals: email } }, limit: 1, pagination: false, ...sys, req: rq })).docs as Doc[])[0]
-    const declined = await payload.count({ collection: o.requests as CollectionSlug, where: { and: [{ email: { equals: email } }, { status: { equals: 'declined' } }] }, overrideAccess: true, req: rq })
-    const open = ((await payload.find({ collection: o.requests as CollectionSlug, where: { and: [{ email: { equals: email } }, { status: { equals: 'unverified' } }] }, limit: 1, pagination: false, ...sys, req: rq })).docs as Doc[])[0]
-    if (existing) return (existing.signupStatus ?? 'active') === 'active' ? 'hasAccount' : 'nothing'
-    // A decline stands for its retention time: asking again in that time changes nothing.
-    if (declined.totalDocs) return 'nothing'
-    const request = {
-      email,
-      status: 'unverified',
-      details,
-      flag: flags.join('; ') || null,
-      userData,
-      user: null,
-      tokenHash: hashToken(payload.secret, token),
-      tokenExpires: new Date(Date.now() + o.verifyHours * HOUR).toISOString(),
-      ...(o.scopeField ? { [o.scopeField]: scope } : {}),
-    }
-    // One open request per address: a repeat before confirming replaces the earlier one (new details, new link).
-    if (open) await payload.update({ collection: o.requests as CollectionSlug, id: open.id, data: request as never, ...sys, context: internal, req: rq })
-    else await payload.create({ collection: o.requests as CollectionSlug, data: request as never, ...sys, context: internal, req: rq })
-    return 'verify'
-  })
+  const stored = (async () => {
+    // Per-email limit: past it, quietly do nothing (the same answer as any other request).
+    if (!(await allowed(payload, 'email', email, r))) return 'nothing'
+    // Requests for one address at the same moment can collide on its open request. In a transaction of our own, the
+    // one turned away runs again. A caller's transaction is the caller's to retry.
+    const save = () => transaction(payload, r, async (tx) => {
+      const rq = asReq(payload, tx)
+      // The same three lookups in every case, so the answer's timing says little about the address.
+      const existing = ((await payload.find({ collection: o.users as CollectionSlug, where: { email: { equals: email } }, limit: 1, pagination: false, ...sys, req: rq })).docs as Doc[])[0]
+      const declined = await payload.count({ collection: o.requests as CollectionSlug, where: { and: [{ email: { equals: email } }, { status: { equals: 'declined' } }] }, overrideAccess: true, req: rq })
+      const open = ((await payload.find({ collection: o.requests as CollectionSlug, where: { and: [{ email: { equals: email } }, { status: { equals: 'unverified' } }] }, limit: 1, pagination: false, ...sys, req: rq })).docs as Doc[])[0]
+      if (existing) return (existing.signupStatus ?? 'active') === 'active' ? 'hasAccount' : 'nothing'
+      // A decline stands for its retention time: asking again in that time changes nothing.
+      if (declined.totalDocs) return 'nothing'
+      const request = {
+        email,
+        status: 'unverified',
+        details,
+        flag: flags.join('; ') || null,
+        userData,
+        user: null,
+        tokenHash: hashToken(payload.secret, token),
+        tokenExpires: new Date(Date.now() + o.verifyHours * HOUR).toISOString(),
+        ...(o.scopeField ? { [o.scopeField]: scope } : {}),
+      }
+      // One open request per address: a repeat before confirming replaces the earlier one (new details, new link).
+      if (open) await payload.update({ collection: o.requests as CollectionSlug, id: open.id, data: request as never, ...sys, context: internal, req: rq })
+      else await payload.create({ collection: o.requests as CollectionSlug, data: request as never, ...sys, context: internal, req: rq })
+      return 'verify'
+    })
+    if (r.transactionID) return save()
+    return retryWriteConflict(save)
+  })()
 
-  const u = urls(payload)
-  const name = typeof details.name === 'string' ? details.name : undefined
-  if (outcome === 'verify') await send(payload, email, () => o.emails.verify({ email, name, url: u.verify(token), hours: o.verifyHours, req: r, payload }))
-  if (outcome === 'hasAccount') await send(payload, email, () => o.emails.alreadyHasAccount({ email, name, signInURL: u.signIn, resetURL: u.reset, req: r, payload }))
+  // The email starts as soon as the work is saved. The answer never waits for it.
+  const mailed = stored.then(
+    async (outcome) => {
+      const u = urls(payload)
+      const name = typeof details.name === 'string' ? details.name : undefined
+      if (outcome === 'verify') await send(payload, email, () => o.emails.verify({ email, name, url: u.verify(token), hours: o.verifyHours, req: r, payload }))
+      if (outcome === 'hasAccount') await send(payload, email, () => o.emails.alreadyHasAccount({ email, name, signInURL: u.signIn, resetURL: u.reset, req: r, payload }))
+    },
+    // Saving failed: there's nothing to send, and the failure is thrown below.
+    () => undefined,
+  )
+  await answerOnTime(payload, answerAt, stored, mailed)
   return taken()
+}
+
+/**
+ * Hold the answer, or the failure, until `answerAt`. It also waits for the saving, so a request that couldn't be saved
+ * is never answered as taken, but never for the email. `waitUntil` is given the rest of the work for every request,
+ * whatever it is, so a serverless host keeps running until it's done.
+ */
+async function answerOnTime(payload: Payload, answerAt: number, stored: Promise<unknown>, mailed: Promise<unknown>) {
+  const o = signupOf(payload)
+  let finished = false
+  const work = mailed
+    .catch((error: unknown) => payload.logger.error({ err: safeError(error), msg: 'signup: work after a request failed' }))
+    .then(() => void (finished = true))
+  if (o.waitUntil) {
+    try {
+      o.waitUntil(work)
+    } catch (error) {
+      payload.logger.error({ err: safeError(error), msg: 'signup: waitUntil failed, so an email still sending may be lost on a serverless host' })
+    }
+  }
+  try {
+    await stored
+  } finally {
+    await waitUntilTime(answerAt)
+    if (!finished && !o.waitUntil) payload.logger.warn({ msg: 'signup: an email was still sending when the request was answered. On a serverless host, set `waitUntil`, or it can be lost.' })
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -261,7 +422,7 @@ export async function readSignupRequest(
 }
 
 /**
- * A link works only on the site it was asked on (K5040): with `scopeField`, token lookups also match the request's site
+ * A link works only on the site it was asked on: with `scopeField`, token lookups also match the request's site
  * from `scopeFor`. No site, or a `scopeFor` that throws, gives null and the caller refuses the link as unknown, so a
  * link from one site never confirms or shows a request on another. Without `scopeField`, nothing is added.
  */
@@ -322,7 +483,7 @@ export async function verifySignup(payload: Payload, input: VerifyInput, req: Re
         setCookies.push(...cookiesOf(result.setCookies))
       } catch (error) {
         // Fail closed, and leave the request as it was, so the same link works once the check does.
-        payload.logger.error({ err: { name: (error as Error)?.name }, msg: 'signup: a confirm check failed, so refused for now' })
+        payload.logger.error({ err: safeError(error), msg: 'signup: a confirm check failed, so refused for now' })
         throw withCookies(new SignupError('checkFailed', 'We couldn\'t finish this just now. Please try the same link again later.', 503))
       }
       if (result.refuse) {

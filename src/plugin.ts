@@ -5,7 +5,7 @@ import { defaultEmails } from './emails.js'
 import { signupEndpoints } from './endpoints.js'
 import { flushAfterCommit } from './flow.js'
 import { MODES, type ResolvedSignup, type SignupMode, type SignupPluginOptions } from './types.js'
-import { defaultClientAddress } from './util.js'
+import { defaultClientAddress, refuseUnique } from './util.js'
 
 /** The site's lock on the mode: an option, else `SIGNUP_MODE`. An unknown value locks it closed (fail shut). */
 const lockedMode = (forced: SignupPluginOptions['forceMode']): SignupMode | null => {
@@ -48,7 +48,11 @@ export const signupPlugin =
       minPasswordLength: options.minPasswordLength ?? 10,
       forceMode: lockedMode(options.forceMode),
       adminGroup: options.adminGroup ?? 'Sign-up',
+      answerAfterMs: options.answerAfterMs ?? 2000,
+      waitUntil: options.waitUntil,
     }
+    if (!Number.isInteger(o.answerAfterMs) || o.answerAfterMs < 500 || o.answerAfterMs > 10_000)
+      throw new Error('Sign-up: `answerAfterMs` must be a whole number of milliseconds from 500 to 10000.')
     // Fail closed: without it, every signed-in member (children included) could read and decide the queue.
     if (typeof o.manage !== 'function') throw new Error('Sign-up: give `access.manage`, saying who may see and decide sign-up requests and change the mode.')
     if (o.scopeField && !o.scopeFor) throw new Error('Sign-up: with `scopeField`, give `scopeFor` so each request knows its site.')
@@ -96,5 +100,10 @@ export const signupPlugin =
       collections: [...collections.map((c) => (c.slug === users ? withStatus : c)), requests, attemptsCollection(o)],
       globals: [...(config.globals ?? []), settingsGlobal(o)],
       endpoints: [...(config.endpoints ?? []), ...signupEndpoints],
+      // Checked on the finished config, so a field or index another plugin adds counts too, then on the database.
+      onInit: async (payload) => {
+        await refuseUnique(payload)
+        await config.onInit?.(payload)
+      },
     }
   }

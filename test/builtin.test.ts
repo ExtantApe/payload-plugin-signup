@@ -1,9 +1,11 @@
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, getPayload, handleEndpoints, type Payload, type PayloadRequest } from 'payload'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { RECEIVED, signupPlugin, submitSignup } from '../src/index.js'
+import type { ResolvedSignup } from '../src/types.js'
+import { hashKey } from '../src/util.js'
 
 // The built-in rate limiter, the form-posted confirm button, and the API refusing signed-out account creation.
 // Made-up people at example.com, on a throwaway in-memory database.
@@ -26,7 +28,7 @@ beforeAll(async () => {
       email: (() => ({ name: 'test', defaultFromAddress: 'noreply@example.com', defaultFromName: 'Test', sendEmail: async (m: { to: string; text: string }) => void mail.push(m) })) as never,
       collections: [{ slug: 'users', auth: true, access: { create: () => true }, fields: [{ name: 'name', type: 'text' }] }],
       admin: { user: 'users' },
-      plugins: [signupPlugin({ fields: [{ name: 'name', type: 'text' }], limits: { address: 2, email: 1 }, forceMode: 'approval', access: { manage: () => false } })],
+      plugins: [signupPlugin({ answerAfterMs: 500, fields: [{ name: 'name', type: 'text' }], limits: { address: 2, email: 1 }, forceMode: 'approval', access: { manage: () => false } })],
     }),
   })
   const models = (payload.db as unknown as { collections: Record<string, { createCollection: () => Promise<unknown>; ensureIndexes: () => Promise<unknown> }> }).collections
@@ -70,6 +72,61 @@ describe('the built-in rate limiter', () => {
     expect((await post('f3@example.com', '198.51.100.41')).status).toBe(429)
     // Another client still gets in.
     expect((await post('f4@example.com', '198.51.100.42')).status).toBe(202)
+  })
+})
+
+describe('the built-in rate limiter with tries made at the same moment', () => {
+  const o = () => payload.config.custom!.signup as ResolvedSignup
+  const attemptsFor = async (kind: string, key: string) =>
+    (await payload.count({ collection: 'signup-attempts' as never, where: { and: [{ kind: { equals: kind } }, { keyHash: { equals: hashKey(payload.secret, kind, key) } }] }, overrideAccess: true })).totalDocs
+  // These bursts would use up the site's hourly count, so it's raised here and the tries are cleared afterwards.
+  let site = 0
+  beforeAll(() => {
+    site = o().limits.site!
+    o().limits.site = 10_000
+  })
+  afterAll(async () => {
+    o().limits.site = site
+    await payload.delete({ collection: 'signup-attempts' as never, where: { kind: { equals: 'site' } }, overrideAccess: true })
+  })
+
+  it.each([1, 2, 5])('never allows more than the limit of %i, over repeated bursts, and counts only the allowed tries', async (limit) => {
+    const was = o().limits.address
+    o().limits.address = limit
+    try {
+      for (let round = 0; round < 4; round++) {
+        const address = `192.0.2.${limit * 10 + round}`
+        const results = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => ask(`burst-${limit}-${round}-${i}@example.com`, address)))
+        let allowed = results.filter((x) => x.status === 'fulfilled').length
+        expect(allowed).toBeLessThanOrEqual(limit)
+        for (const x of results) if (x.status === 'rejected') expect(x.reason).toMatchObject({ code: 'busy', status: 429 })
+        expect(await attemptsFor('address', address)).toBe(allowed)
+        // Refused tries left nothing behind: what the burst didn't use is still there, and no more.
+        for (; allowed < limit; allowed++) await expect(ask(`after-${limit}-${round}-${allowed}@example.com`, address)).resolves.toBeTruthy()
+        await expect(ask(`over-${limit}-${round}@example.com`, address)).rejects.toMatchObject({ code: 'busy' })
+        expect(await attemptsFor('address', address)).toBe(limit)
+      }
+    } finally {
+      o().limits.address = was
+    }
+  })
+
+  it('holds the email limit too: one burst for one address sends at most one email', async () => {
+    const email = 'burst-one@example.com'
+    const results = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => ask(email, `192.0.2.${200 + i}`)))
+    expect(results.map((x) => x.status)).toEqual(Array(10).fill('fulfilled'))
+    expect(mail.filter((m) => m.to === email).length).toBeLessThanOrEqual(1)
+    expect(await attemptsFor('email', email)).toBeLessThanOrEqual(1)
+  })
+
+  it('refuses, and keeps no try, when the count can’t be read', async () => {
+    const spy = vi.spyOn(payload, 'count').mockRejectedValue(new Error('made-up database outage'))
+    try {
+      await expect(ask('uncounted@example.com', '192.0.2.250')).rejects.toMatchObject({ code: 'busy' })
+    } finally {
+      spy.mockRestore()
+    }
+    expect((await payload.find({ collection: 'signup-attempts' as never, where: { keyHash: { equals: hashKey(payload.secret, 'address', '192.0.2.250') } }, overrideAccess: true })).totalDocs).toBe(0)
   })
 })
 
