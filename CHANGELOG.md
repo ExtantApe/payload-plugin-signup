@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-11-29)
+
+**Breaking changes for every site, with security hardening: read Changes to existing behavior before upgrading (transactions required, client address no longer read from headers by default, onApprove runs before activation).**
 
 Three optional features, all off until set, and four changes to existing behavior that every site should read before upgrading.
 
