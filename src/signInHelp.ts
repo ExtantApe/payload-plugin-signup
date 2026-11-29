@@ -106,11 +106,15 @@ export type HelpResult = { ok: true; message: string }
  * stored, so the form can't be used to fill the managers' list. No account is ever looked up, so an address with an
  * account and one without are treated alike.
  *
- * Limited site-wide (`helpSite`), per network address (`help`, only with a `clientAddress`) and per typed address
- * (`helpEmail`); a limiter that breaks refuses. Answered after `answerAfterMs`, whatever happened, and the staff
- * notice goes after the answer (give `waitUntil` on a serverless host). With
- * `scopeField`, the request keeps the site from `scopeFor`, and a request with no site is refused. Refusals throw a
- * `SignupError`: `email`, `busy` (429) or `unavailable` (503).
+ * Limited per network address (`help`, only with a `clientAddress`) and per typed address (`helpEmail`); past either,
+ * or if either limiter breaks, the request is refused with `busy`. Those two count every request. The site-wide cap
+ * (`helpSite`) bounds how many requests are stored in an hour. It is asked only about a request that would be stored,
+ * and its answer is never shown: past the cap, or if it breaks or answers anything but `true`, nothing is stored, the
+ * log says so, and the caller gets the usual answer. A request that would be stored but can't be saved is logged and
+ * answered the same way. Answered after `answerAfterMs`, whatever happened, and the staff notice goes after the answer
+ * (give `waitUntil` on a serverless host). With `scopeField`, the request keeps the site from `scopeFor`, and a request
+ * with no site is refused. Refusals throw a `SignupError`: `email`, `busy` (429) or `unavailable` (503), and none of
+ * them depends on whether the address would be offered help.
  */
 export async function requestSignInHelp(payload: Payload, input: HelpInput, req: Req = {}, now = new Date()): Promise<HelpResult> {
   const o = helpOf(payload)
@@ -118,10 +122,10 @@ export async function requestSignInHelp(payload: Payload, input: HelpInput, req:
   const email = normalizeEmail(input?.email)
   if (!validEmail(email)) throw new SignupError('email', 'Please enter a valid email address.')
   const message = typeof input?.message === 'string' ? input.message.trim().slice(0, 1000) : ''
-  // A site-wide count first, then per network address (only when the host says how to read one), then per typed
-  // address. Without a known address, the site-wide count is what holds.
+  // Per network address (only when the host says how to read one), then per typed address. Both count every request,
+  // whatever address was typed. The site-wide cap comes later and is never shown to the caller.
   const address = o.clientAddress(r)
-  if (!(await allowed(payload, 'helpSite', 'all', r)) || (address !== null && !(await allowed(payload, 'help', address, r))) || !(await allowed(payload, 'helpEmail', email, r)))
+  if ((address !== null && !(await allowed(payload, 'help', address, r))) || !(await allowed(payload, 'helpEmail', email, r)))
     throw new SignupError('busy', 'Too many requests for help right now. Please try again in an hour.', 429)
   const unavailable = () => new SignupError('unavailable', 'We couldn\'t take your request just now. Please try again later.', 503)
 
@@ -134,10 +138,11 @@ export async function requestSignInHelp(payload: Payload, input: HelpInput, req:
     }
     if (site === null) throw unavailable()
   }
-  // From here on, what happens depends on the address, so the time to the answer mustn't: it comes after
-  // `answerAfterMs`, stored or not, and the staff notice is never awaited.
+  // From here on, what happens depends on the address, so nothing the caller sees may: the answer is the same, it
+  // comes after `answerAfterMs`, stored or not, and the staff notice is never awaited. The one refusal left here,
+  // a failure record that can't be read, happens before the address is known to be offered, for every address alike.
   const answerAt = performance.now() + o.answerAfterMs
-  const stored = (async () => {
+  const stored = (async (): Promise<Doc | null> => {
     let offered: boolean
     try {
       offered = (await runs(payload, o, keyOf(payload, typed(email)), now.getTime())) >= o.signInHelp.helpAfterRuns
@@ -147,12 +152,23 @@ export async function requestSignInHelp(payload: Payload, input: HelpInput, req:
       throw unavailable()
     }
     if (!offered) return null
-    return (await payload.create({
-      collection: o.help as CollectionSlug,
-      data: { email, ...(message ? { message } : {}), ...(o.scopeField ? { site: String(site) } : {}) } as never,
-      ...sys,
-      context: { signupInternal: true },
-    })) as Doc
+    // The site-wide cap counts only requests that would be stored, so its answer must never reach the caller. Past
+    // it, or with a limiter that breaks or answers anything but `true`, nothing is stored and the answer is the usual one.
+    if (!(await allowed(payload, 'helpSite', 'all', r))) {
+      payload.logger.warn({ msg: 'signup: the site-wide sign-in help cap (helpSite) is reached or could not be checked, so a help request was not stored' })
+      return null
+    }
+    try {
+      return (await payload.create({
+        collection: o.help as CollectionSlug,
+        data: { email, ...(message ? { message } : {}), ...(o.scopeField ? { site: String(site) } : {}) } as never,
+        ...sys,
+        context: { signupInternal: true },
+      })) as Doc
+    } catch (error) {
+      payload.logger.error({ err: safeError(error), msg: 'signup: a help request could not be saved, so it was not stored' })
+      return null
+    }
   })()
   const told = stored.then(
     (help) => (help ? tellStaff(payload, { about: 'signInHelp', help, url: adminURL(payload, o.help, help.id as ID) }, r) : undefined),

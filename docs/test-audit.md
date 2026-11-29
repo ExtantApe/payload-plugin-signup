@@ -2,6 +2,48 @@
 
 Newest first.
 
+## 2026-11-29: the site-wide help cap never shows
+
+Suite: 245 tests before, 248 after (`npx vitest run`). Made-up typed addresses at example.com. Three tests from the entry below were replaced: the full-cap answer, the limiter that can't decide, and the limiter asked with `count`.
+
+| Promise | Tests |
+| --- | --- |
+| At the last slot, a request and every later one get the same status, body, headers and answer time whether the address before them was offered help (with an account or without) or not, and the cap still holds | `test/sign-in-help.test.ts`, `at the last slot: the request and every later one look the same…` |
+| Two requests at once at the last slot get the same answers either way, and no more than the cap is stored | `two at once at the last slot…` |
+| Once the cap is full, every address gets the usual answer, nothing more is stored and nothing more is counted | `once the cap is full…` |
+| A site-wide limiter that throws, rejects or answers anything but `true` stores nothing, logs it, and changes no answer | `a site-wide limiter that throws, rejects or answers anything but true…` |
+| A help request that can't be saved is logged and answered as usual | `a request that would be stored but can't be saved…` |
+| A site's own limiter is asked about `helpSite` only for a request that would be stored, with three arguments | `asks a site's own limiter about the site-wide cap only…` |
+| The cap stores no more than its limit; past it the answer is the usual one | `stores no more than the site-wide cap…`, `counts toward the site-wide cap (helpSite) only requests that would be stored` |
+
+- **Check against the earlier code.** All eight tests above fail when run against the previous cap code (a copy of its `src/` with these tests, outside the repo).
+- **Skipped.** Several server instances counting at once. Answer times when the checks or the save outlast `answerAfterMs`, which the README states as a limit.
+
+## 2026-11-29: a full site-wide help cap
+
+Suite: 243 tests before, 245 after (`npx vitest run`). Made-up typed addresses at example.com.
+
+| Promise | Tests |
+| --- | --- |
+| Once the site-wide cap is full, an address that is offered help and one that isn't get the same status, body and headers over HTTP, and the check that the cap is full counts nothing and stores nothing | `test/sign-in-help.test.ts`, `once the site-wide cap is full, answers an address that is offered help and one that isn't alike…` |
+| A site's own limiter is asked about `helpSite` with `count: false` for every request, and with `count: true` only for a request that is stored | `asks a site's own limiter whether the site-wide cap is full without counting…` |
+| A site-wide limiter that can't decide refuses every address | `refuses a request that would be stored when the site-wide limiter can't decide (fail closed)` |
+
+- **Mutation check.** Without the read-only check before the offered check, the first test fails (202 against 429). Counting at that check fails both of the first two tests.
+- **Skipped.** Several server instances reading the cap at once.
+
+## 2026-11-29: what the site-wide help cap counts
+
+Suite: 241 tests before, 243 after (`npx vitest run`). Made-up typed addresses at example.com.
+
+| Promise | Tests |
+| --- | --- |
+| Requests refused by the per-address limit, the per-email limit or the offered check don't use up the site-wide cap; stored requests still reach it, and the next is refused and not stored | `test/sign-in-help.test.ts`, `counts toward the site-wide cap (helpSite) only requests that would be stored`, `limits requests for the whole site…`, `with no known client address…` |
+| A site-wide limiter that can't decide refuses a request that would be stored | `refuses a request that would be stored when the site-wide limiter can't decide (fail closed)` |
+
+- **Mutation check.** The old order (site-wide count first) fails the first and third tests above.
+- **Skipped.** Several server instances counting at once.
+
 ## 2026-11-29: transactions, approval order and limits
 
 Suite: 228 tests before, 241 after (`npx vitest run`). Made-up people at example.com.
@@ -42,7 +84,7 @@ Suite: 178 tests before, 228 after (`npx vitest run`). Made-up applicants and ty
 - **Mutation checks.** 16 mutations, each a Python string replace on one file, restored byte for byte (checked by SHA-256). 15 failed the suite on the first run. The one that survived was approval tried inside a caller's transaction: the request isn't committed yet there, so the approval found nothing to approve and the result looked the same. Its test now also checks what staff are told, and the mutation fails it. The 16: a falsy-only check on the rule's answer; the flag check removed; any mode; the confirming user kept as reviewer; an active account accepted; approval tried inside a caller's transaction; any signed-in user as manager; loose `'all'`; unchecked site ids; typed fields editable; Handled not deleting; every address stored; the typed-address limit removed; a request with no site stored; every REST error recorded; the address stored unhashed.
 - **Skipped.** GraphQL sign-in, which Payload gives no collection error hook. Timing differences between a stored help request and one that isn't: both depend only on what was typed, never on an account. Two failures in the same millisecond, which can count toward one run only. Payload's own account lock, which is the site's setting.
 
-## 2026-11-27: the 0.3.0 changes
+## 2026-11-27: the 0.3.0 changes (K891)
 
 Suite: 61 tests before, 178 after (`npx vitest run`).
 

@@ -333,12 +333,14 @@ describe('a help request', () => {
     expect(await helps(none)).toHaveLength(3)
   })
 
-  it('limits requests for the whole site (helpSite), from any network and for any typed address', async () => {
+  it('stores no more than the site-wide cap (helpSite) in an hour, from any network and for any typed address, and answers past it as usual', async () => {
     const o = payload.config.custom!.signup as Doc
     o.limits.helpSite = 3
     try {
-      for (let i = 0; i < 3; i++) expect(await help(fresh(), 'site-a', undefined, `203.0.113.${70 + i}`)).toMatchObject({ ok: true })
-      await expect(help(fresh(), 'site-a', undefined, '203.0.113.79')).rejects.toMatchObject({ code: 'busy', status: 429 })
+      const offered = [fresh(), fresh(), fresh(), fresh()]
+      for (const email of offered) await fail(email, 6)
+      for (let i = 0; i < 4; i++) expect(await help(offered[i]!, 'site-a', undefined, `203.0.113.${70 + i}`)).toEqual({ ok: true, message: HELP_RECEIVED })
+      expect((await helps()).map((h) => h.email).sort()).toEqual(offered.slice(0, 3).sort())
     } finally {
       o.limits.helpSite = 20
     }
@@ -355,7 +357,198 @@ describe('a help request', () => {
     }
     const kinds = ((await payload.find({ collection: 'signup-attempts' as never, pagination: false, depth: 0, overrideAccess: true })).docs as Doc[]).map((d) => d.kind)
     expect(kinds).not.toContain('help')
-    expect(kinds.filter((k) => k === 'helpSite')).toHaveLength(7)
+    // None of these addresses would be offered help, so none is counted against the site-wide cap.
+    expect(kinds.filter((k) => k === 'helpSite')).toHaveLength(0)
+  })
+
+  it('counts toward the site-wide cap (helpSite) only requests that would be stored', async () => {
+    const o = payload.config.custom!.signup as Doc
+    o.limits.helpSite = 2
+    try {
+      // Refused by the per-address limit, the per-email limit or the offered check: none of these use up the cap.
+      for (let i = 0; i < 5; i++) await help(fresh(), 'site-a', undefined, '203.0.113.90')
+      await expect(help(fresh(), 'site-a', undefined, '203.0.113.90')).rejects.toMatchObject({ code: 'busy', status: 429 })
+      const repeat = fresh()
+      for (let i = 0; i < 3; i++) await help(repeat)
+      await expect(help(repeat)).rejects.toMatchObject({ code: 'busy', status: 429 })
+      const kinds = ((await payload.find({ collection: 'signup-attempts' as never, pagination: false, depth: 0, overrideAccess: true })).docs as Doc[]).map((d) => d.kind)
+      expect(kinds.filter((k) => k === 'helpSite')).toHaveLength(0)
+      // Stored requests still reach the cap, and the next one gets the usual answer and isn't stored.
+      const [one, two, three] = [fresh(), fresh(), fresh()]
+      for (const email of [one, two, three]) await fail(email, 6)
+      for (const email of [one, two, three]) expect(await help(email)).toEqual({ ok: true, message: HELP_RECEIVED })
+      expect((await helps()).map((h) => h.email).sort()).toEqual([one, two].sort())
+    } finally {
+      o.limits.helpSite = 20
+    }
+  })
+
+  describe('what a caller sees never depends on whether a request was stored', () => {
+    let lane = 0
+    /** A help request over HTTP from a network address of its own. */
+    const post = (email: string) =>
+      handleEndpoints({
+        config: payload.config,
+        request: new Request('http://localhost/api/signup/sign-in-help', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-forwarded-for': `192.0.2.${++lane % 250}`, 'x-site': 'site-a' },
+          body: JSON.stringify({ email, message: 'Made-up message.' }),
+        }),
+      })
+    /** Everything a caller can see of an answer: status, body and headers (less the date), and whether it came on time. */
+    const seen = async (pending: Promise<Response>) => {
+      const start = performance.now()
+      const res = await pending
+      const ms = performance.now() - start
+      return { status: res.status, body: await res.text(), headers: [...res.headers.entries()].filter(([k]) => k !== 'date').sort(), onTime: ms >= 490 && ms < 1500 }
+    }
+    const usual = { status: 202, body: JSON.stringify({ ok: true, message: HELP_RECEIVED }), onTime: true }
+    const capped = async <T,>(cap: number, run: () => Promise<T>) => {
+      const o = payload.config.custom!.signup as Doc
+      o.limits.helpSite = cap
+      try {
+        return await run()
+      } finally {
+        o.limits.helpSite = 20
+      }
+    }
+    /** A target address of each kind, set up afresh: offered help without an account, offered with one, or not offered. */
+    const target = async (kind: 'offered' | 'offeredWithAccount' | 'notOffered') => {
+      const email = kind === 'offeredWithAccount' ? 'member@example.com' : fresh()
+      if (kind !== 'notOffered') await fail(email, 6)
+      return email
+    }
+    /** Starts over with `stored` requests already stored, each from its own network address. */
+    const fillTo = async (stored: number) => {
+      await clear()
+      for (let i = 0; i < stored; i++) {
+        const email = fresh()
+        await fail(email, 6)
+        expect((await seen(post(email))).status).toBe(202)
+      }
+      expect(await helps()).toHaveLength(stored)
+    }
+    const kinds = ['offered', 'offeredWithAccount', 'notOffered'] as const
+
+    it('at the last slot: the request and every later one look the same, offered or not, with an account or without', async () => {
+      const traces = await capped(3, async () => {
+        const out: unknown[][] = []
+        for (const kind of kinds) {
+          await fillTo(2)
+          const email = await target(kind)
+          const mine = fresh()
+          await fail(mine, 6)
+          const trace = [await seen(post(email)), await seen(post(fresh())), await seen(post(mine))]
+          const stored = (await helps()).map((h) => h.email)
+          // The cap still holds, and the target was stored only if it was offered help.
+          expect(stored).toHaveLength(3)
+          expect(stored.includes(email)).toBe(kind !== 'notOffered')
+          out.push(trace)
+        }
+        return out
+      })
+      for (const trace of traces) for (const answer of trace) expect(answer).toMatchObject(usual)
+      expect(traces[1]).toEqual(traces[0])
+      expect(traces[2]).toEqual(traces[0])
+    })
+
+    it('two at once at the last slot, the caller\'s own and a target: the same answers, offered or not, and never more than the cap stored', async () => {
+      const traces = await capped(3, async () => {
+        const out: unknown[][] = []
+        for (const kind of kinds) {
+          for (let round = 0; round < 2; round++) {
+            await fillTo(2)
+            const email = await target(kind)
+            const mine = fresh()
+            await fail(mine, 6)
+            const pair = await Promise.all([seen(post(mine)), seen(post(email))])
+            const later = await seen(post(fresh()))
+            expect((await helps()).length).toBeLessThanOrEqual(3)
+            out.push([...pair, later])
+          }
+        }
+        return out
+      })
+      for (const trace of traces) for (const answer of trace) expect(answer).toMatchObject(usual)
+      for (const trace of traces) expect(trace).toEqual(traces[0])
+    })
+
+    it('once the cap is full: the same answer for every address, nothing more stored, and nothing more counted', async () => {
+      await capped(2, async () => {
+        await fillTo(2)
+        const answers = []
+        for (const kind of kinds) answers.push(await seen(post(await target(kind))))
+        for (const answer of answers) expect(answer).toMatchObject(usual)
+        expect(answers[1]).toEqual(answers[0])
+        expect(answers[2]).toEqual(answers[0])
+        const counted = ((await payload.find({ collection: 'signup-attempts' as never, pagination: false, depth: 0, overrideAccess: true })).docs as Doc[]).filter((d) => d.kind === 'helpSite')
+        expect(counted).toHaveLength(2)
+        expect(await helps()).toHaveLength(2)
+      })
+    })
+
+    it('a site-wide limiter that throws, rejects or answers anything but true stores nothing, logs it, and changes no answer (fail closed)', async () => {
+      const o = payload.config.custom!.signup as Doc
+      const warn = vi.spyOn(payload.logger, 'warn')
+      const odd: [string, () => unknown][] = [
+        ['throws', () => { throw new Error('made-up outage') }],
+        ['rejects', () => Promise.reject(new Error('made-up outage'))],
+        ['yes', () => 'yes'],
+        ['one', () => 1],
+        ['nothing', () => undefined],
+        ['object', () => ({})],
+      ]
+      try {
+        for (const [, answer] of odd) {
+          await clear()
+          o.rateLimit = (kind: string) => (kind === 'helpSite' ? answer() : true)
+          const answers = []
+          for (const kind of kinds) answers.push(await seen(post(await target(kind))))
+          for (const a of answers) expect(a).toMatchObject(usual)
+          expect(answers[1]).toEqual(answers[0])
+          expect(answers[2]).toEqual(answers[0])
+          expect(await helps()).toEqual([])
+        }
+      } finally {
+        delete o.rateLimit
+      }
+      expect(warn.mock.calls.filter(([entry]) => String((entry as Doc)?.msg).includes('helpSite'))).toHaveLength(odd.length * 2)
+    })
+
+    it('a request that would be stored but can\'t be saved is logged and answered as usual', async () => {
+      const real = payload.create.bind(payload)
+      vi.spyOn(payload, 'create').mockImplementation(((args: Doc) => (args.collection === 'sign-in-help' ? Promise.reject(new Error('made-up outage')) : real(args as never))) as never)
+      const error = vi.spyOn(payload.logger, 'error')
+      const answers = []
+      for (const kind of kinds) answers.push(await seen(post(await target(kind))))
+      const logged = error.mock.calls.filter(([entry]) => String((entry as Doc)?.msg).includes('could not be saved')).length
+      vi.restoreAllMocks()
+      for (const a of answers) expect(a).toMatchObject(usual)
+      expect(answers[1]).toEqual(answers[0])
+      expect(answers[2]).toEqual(answers[0])
+      expect(await helps()).toEqual([])
+      expect(logged).toBe(2)
+    })
+  })
+
+  it('asks a site\'s own limiter about the site-wide cap only for a request that would be stored, with the usual three arguments', async () => {
+    const o = payload.config.custom!.signup as Doc
+    const asked: unknown[][] = []
+    o.rateLimit = (...args: unknown[]) => {
+      if (args[0] === 'helpSite') asked.push(args)
+      return true
+    }
+    try {
+      const offered = fresh()
+      await fail(offered, 6)
+      await help(fresh())
+      await help(offered)
+    } finally {
+      delete o.rateLimit
+    }
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.slice(0, 2)).toEqual(['helpSite', 'all'])
+    expect(asked[0]).toHaveLength(3)
   })
 
   it('caps staff notices for the whole site (staffNotice); requests past it are still stored', async () => {

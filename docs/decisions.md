@@ -50,7 +50,7 @@ Dated decisions for this repo, newest last.
 - 2026-11-13: moved to the ExtantApe GitHub organization and the `@extantape` npm scope at the same version. EXTANT APE owns its reusable tools and licenses them to the platform. The earlier package name is deprecated with a pointer here, and GitHub redirects the old repository address.
 - 2026-11-16 (task K3): the JSON read is `GET /signup/details?token=`, a thin wrapper over `readSignupRequest`, so the page, the function and the endpoint can't differ. It reuses the 0.1.1 refusal (`badLink` for unknown, used and expired) and the `verify` rate limit. The token is looked up by keyed hash, as confirming does. No new option: `confirmShows` still decides what is shown.
 
-## 2026-11-27: answer time, logs and the built-in limiter
+## 2026-11-27 (task K891): answer time, logs and the built-in limiter
 
 - A request that reaches the per-email step is answered after `answerAfterMs` (default 2000, 500 to 10000). The clock starts after the site's checks.
 - Saving finishes before the answer, so a request that couldn't be saved is never answered as taken. If saving outlasts the time, the answer waits. The email is never awaited.
@@ -87,6 +87,7 @@ Dated decisions for this repo, newest last.
 - `onApprove` runs before the account is activated, on every approval path. Without transactions, the account is activated by the requests collection's afterChange, after the request is saved as approved, and a failed activation sets the account and the request back to waiting. With transactions, activation stays inside the same transaction as before. `decide` still activates by itself inside a transaction, so code that calls it keeps working.
 - `clientAddress` defaults to none. Headers are read only when the host passes a function it trusts, such as `addressFromProxyHeaders`. Without an address the per-address limits are skipped, since a shared count would let one visitor close a form for everyone, and the site-wide limits hold. This changes released behavior, and the changelog says so.
 - Help requests get a site-wide limit (`helpSite`, 20 an hour) and staff notices a site-wide cap (`staffNotice`, 30 an hour). Past the cap a notice is logged and skipped. The admin list is the record, so nothing is lost.
+- The `helpSite` cap bounds what is stored and is never shown to a caller. It is asked only about a help request that would be stored; past it, or if the limiter breaks, the request isn't stored, the log has a warning, and the answer is the usual thanks. A help request that can't be saved is handled the same way. Nothing a caller sees, then or later, may depend on whether a request was stored. The cost is that a request past the cap is dropped without telling the person, so hosts size the cap for their busiest hour and watch the log. `rateLimit` keeps its three arguments.
 - A help request is answered after `answerAfterMs`, stored or not, with the staff notice sent after the answer, reusing the sign-up form's timing code.
 - With Payload's lock on, the lock's error at sign-in is recorded as a failure, like a wrong password. Payload's own sign-in answer still differs for a locked account; that is Payload's and is documented.
 - `autoApprove` isn't given `userData`. The README tells hosts to flag minors in their checks or to read the account inside the rule.
