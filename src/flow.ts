@@ -41,26 +41,16 @@ export async function currentMode(payload: Payload): Promise<{ mode: SignupMode;
 // ---------------------------------------------------------------------------------------------
 // Rate limits
 
-/**
- * True to allow. The site's limiter if it gave one, else the built-in one. Any error refuses. With `count: false` it
- * only asks whether the limit is already reached, and the try isn't counted.
- */
-export async function allowed(payload: Payload, kind: LimitKind, key: string, req: Req, how: { count: boolean } = { count: true }): Promise<boolean> {
+/** True to allow. The site's limiter if it gave one, else the built-in one. Any error refuses. */
+export async function allowed(payload: Payload, kind: LimitKind, key: string, req: Req): Promise<boolean> {
   const o = signupOf(payload)
   try {
-    if (o.rateLimit) return (await o.rateLimit(kind, key, req, { count: how.count })) === true
-    const keyHash = hashKey(payload.secret, kind, key)
-    return how.count ? await countTry(payload, kind, keyHash, o.limits[kind]) : (await triesInHour(payload, kind, keyHash)) < o.limits[kind]
+    if (o.rateLimit) return (await o.rateLimit(kind, key, req)) === true
+    return await countTry(payload, kind, hashKey(payload.secret, kind, key), o.limits[kind])
   } catch (error) {
     payload.logger.error({ err: safeError(error), msg: `signup: rate limit (${kind}) not checked, so refused` })
     return false
   }
-}
-
-/** Tries counted for this kind and key in the last hour, by the built-in limiter. */
-async function triesInHour(payload: Payload, kind: LimitKind, keyHash: string): Promise<number> {
-  const since = new Date(Date.now() - HOUR).toISOString()
-  return (await payload.count({ collection: signupOf(payload).attempts as CollectionSlug, where: { and: [{ kind: { equals: kind } }, { keyHash: { equals: keyHash } }, { at: { greater_than: since } }] }, overrideAccess: true })).totalDocs
 }
 
 /**
@@ -73,7 +63,9 @@ async function countTry(payload: Payload, kind: LimitKind, keyHash: string, limi
   const mine = (await payload.create({ collection, data: { kind, keyHash, at: new Date().toISOString() } as never, ...sys })) as Doc
   let admitted = false
   try {
-    admitted = (await triesInHour(payload, kind, keyHash)) <= limit
+    const since = new Date(Date.now() - HOUR).toISOString()
+    const { totalDocs } = await payload.count({ collection, where: { and: [{ kind: { equals: kind } }, { keyHash: { equals: keyHash } }, { at: { greater_than: since } }] }, overrideAccess: true })
+    admitted = totalDocs <= limit
     return admitted
   } finally {
     // A try that can't be removed stays counted for the hour, which only refuses more.

@@ -2,6 +2,23 @@
 
 Newest first.
 
+## 2026-11-29: the site-wide help cap never shows
+
+Suite: 245 tests before, 248 after (`npx vitest run`). Made-up typed addresses at example.com. Three tests from the entry below were replaced: the full-cap answer, the limiter that can't decide, and the limiter asked with `count`.
+
+| Promise | Tests |
+| --- | --- |
+| At the last slot, a request and every later one get the same status, body, headers and answer time whether the address before them was offered help (with an account or without) or not, and the cap still holds | `test/sign-in-help.test.ts`, `at the last slot: the request and every later one look the same…` |
+| Two requests at once at the last slot get the same answers either way, and no more than the cap is stored | `two at once at the last slot…` |
+| Once the cap is full, every address gets the usual answer, nothing more is stored and nothing more is counted | `once the cap is full…` |
+| A site-wide limiter that throws, rejects or answers anything but `true` stores nothing, logs it, and changes no answer | `a site-wide limiter that throws, rejects or answers anything but true…` |
+| A help request that can't be saved is logged and answered as usual | `a request that would be stored but can't be saved…` |
+| A site's own limiter is asked about `helpSite` only for a request that would be stored, with three arguments | `asks a site's own limiter about the site-wide cap only…` |
+| The cap stores no more than its limit; past it the answer is the usual one | `stores no more than the site-wide cap…`, `counts toward the site-wide cap (helpSite) only requests that would be stored` |
+
+- **Check against the earlier code.** All eight tests above fail when run against the previous cap code (a copy of its `src/` with these tests, outside the repo).
+- **Skipped.** Several server instances counting at once. Answer times when the checks or the save outlast `answerAfterMs`, which the README states as a limit.
+
 ## 2026-11-29: a full site-wide help cap
 
 Suite: 243 tests before, 245 after (`npx vitest run`). Made-up typed addresses at example.com.

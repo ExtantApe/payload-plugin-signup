@@ -104,12 +104,8 @@ export type SignInHelpOptions = {
  * per typed address and for the whole site. `staffNotice` counts notices to staff, for the whole site.
  */
 export type LimitKind = 'address' | 'email' | 'site' | 'verify' | 'help' | 'helpEmail' | 'helpSite' | 'staffNotice'
-/**
- * Returns true to allow. Throwing, or anything else, refuses (fail closed). When `how.count` is false, answer whether
- * the limit is already reached without counting the try. The plugin asks that way for `helpSite` before every help
- * request, then counts only the ones it stores.
- */
-export type RateLimit = (kind: LimitKind, key: string, req: Req, how: { count: boolean }) => boolean | Promise<boolean>
+/** Returns true to allow. Throwing, or anything else, refuses (fail closed). */
+export type RateLimit = (kind: LimitKind, key: string, req: Req) => boolean | Promise<boolean>
 
 export type SignupPluginOptions = {
   /** The auth collection accounts are made in. Default: `config.admin.user`, else `users`. */
