@@ -150,16 +150,20 @@ export const idOf = (v: unknown): ID | null => {
 }
 
 /**
- * The default client address: `x-real-ip` when present (set by the host's proxy, such as Vercel's), else the last
- * `x-forwarded-for` entry, which is the one a single trusted proxy appended. Earlier entries come from the visitor
- * and can say anything. Behind any other arrangement of proxies, pass your own `clientAddress`.
+ * A client address read from proxy headers: `x-real-ip` when present, else the last `x-forwarded-for` entry, which is
+ * the one a single trusted proxy appended. Earlier entries come from the visitor and can say anything. Use it as
+ * `clientAddress` only behind a proxy that sets or overwrites these headers on every request (Vercel does for
+ * `x-real-ip`). Without such a proxy, a visitor can send any value, and per-address limits count nothing real.
  */
-export const defaultClientAddress = (req: Req): string | null => {
+export const addressFromProxyHeaders = (req: Req): string | null => {
   const h = req.headers
   const real = h?.get?.('x-real-ip')?.trim()
   if (real) return real
   return h?.get?.('x-forwarded-for')?.split(',').at(-1)?.trim() || null
 }
+
+/** The default client address: none. Headers are read only when the host says how, with `clientAddress`. */
+export const noClientAddress = (): string | null => null
 
 /** Run `fn` in a transaction, or inside the caller's when `req` already has one. */
 export async function transaction<T>(payload: Payload, req: Req | undefined, fn: (req: Req) => Promise<T>): Promise<T> {

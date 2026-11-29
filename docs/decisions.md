@@ -50,7 +50,7 @@ Dated decisions for this repo, newest last.
 - 2026-11-13: moved to the ExtantApe GitHub organization and the `@extantape` npm scope at the same version. EXTANT APE owns its reusable tools and licenses them to the platform. The earlier package name is deprecated with a pointer here, and GitHub redirects the old repository address.
 - 2026-11-16 (task K3): the JSON read is `GET /signup/details?token=`, a thin wrapper over `readSignupRequest`, so the page, the function and the endpoint can't differ. It reuses the 0.1.1 refusal (`badLink` for unknown, used and expired) and the `verify` rate limit. The token is looked up by keyed hash, as confirming does. No new option: `confirmShows` still decides what is shown.
 
-## 2026-11-27 (task K891): answer time, logs and the built-in limiter
+## 2026-11-27: answer time, logs and the built-in limiter
 
 - A request that reaches the per-email step is answered after `answerAfterMs` (default 2000, 500 to 10000). The clock starts after the site's checks.
 - Saving finishes before the answer, so a request that couldn't be saved is never answered as taken. If saving outlasts the time, the answer waits. The email is never awaited.
@@ -67,9 +67,9 @@ Dated decisions for this repo, newest last.
 - The config walk reads each block once.
 - 2026-11-27: the per-request unique check runs after the mode, the human check and the site and address limits, and before the email is read, any site check and any lookup or write by address. This replaces "on each request" in the entries above. A request turned away earlier reads no indexes and gets its usual refusal, so the number of index reads and of this check's log lines stays within the limits. Startup checks as before.
 
-## 2026-11-29: automatic approval and sign-in help (owner decisions D5466 and D5467, 2026-11-28)
+## 2026-11-29: automatic approval and sign-in help (the first site's decision, 2026-11-28)
 
-- The owner decided that Sign-up takes the plain account request of a site that had it built in, replacing that site's open and approval flows (D5466), and that sign-in help lives in Sign-up (D5467). Requests for extra roles stay in that site. Invitations are a separate plugin, later.
+- The first site's direction, 2026-11-28: "merge the site's later features back into the plugins". Sign-up takes that site's plain account request, in place of its own open and approval flows, and sign-in help lives in Sign-up. Requests for extra roles stay in that site. Invitations are a separate plugin, later.
 - Automatic approval is a function the site passes (`autoApprove`), so the plugin holds no site's rules. It runs after the confirm has committed, and approves by saving the request as staff do, with no user. That keeps one approval path, and a failure leaves an ordinary waiting request.
 - It fails closed. Only exactly `true` approves. A flagged request is never put to the function. Inside a caller's transaction it isn't tried, because a failed approval there would roll back the caller's work.
 - Staff are told only when something is left for them (`notifyStaff`). The default email carries the reason and a link, and nothing about the person, because the list may be a shared inbox.
@@ -80,3 +80,13 @@ Dated decisions for this repo, newest last.
 - A help request is stored only for an address that would be offered help, and no account is looked up. A record that can't be read refuses the request with `unavailable`, since a thanks would promise help nobody was asked for.
 - With `scopeField`, the plugin scopes help requests itself through a required `signInHelp.sites`, and keeps the site in its own text field. Sign-up requests still rely on a tenant plugin for this. The difference is deliberate for now: a help request holds an address someone typed, and a forgotten tenant setting would have shown it to every site's managers.
 - Open, for the owner: whether sign-up requests should get the same built-in site scoping, and whether sign-in help should later be on by default.
+
+## 2026-11-29: transactions, approval order and limits
+
+- The plugin refuses to start without database transactions unless the host sets `allowWithoutTransactions: true`. Approving, declining and confirming each write more than one document, and failing closed is the safer default. The opt-out is by name so it can't happen by accident.
+- `onApprove` runs before the account is activated, on every approval path. Without transactions, the account is activated by the requests collection's afterChange, after the request is saved as approved, and a failed activation sets the account and the request back to waiting. With transactions, activation stays inside the same transaction as before. `decide` still activates by itself inside a transaction, so code that calls it keeps working.
+- `clientAddress` defaults to none. Headers are read only when the host passes a function it trusts, such as `addressFromProxyHeaders`. Without an address the per-address limits are skipped, since a shared count would let one visitor close a form for everyone, and the site-wide limits hold. This changes released behavior, and the changelog says so.
+- Help requests get a site-wide limit (`helpSite`, 20 an hour) and staff notices a site-wide cap (`staffNotice`, 30 an hour). Past the cap a notice is logged and skipped. The admin list is the record, so nothing is lost.
+- A help request is answered after `answerAfterMs`, stored or not, with the staff notice sent after the answer, reusing the sign-up form's timing code.
+- With Payload's lock on, the lock's error at sign-in is recorded as a failure, like a wrong password. Payload's own sign-in answer still differs for a locked account; that is Payload's and is documented.
+- `autoApprove` isn't given `userData`. The README tells hosts to flag minors in their checks or to read the account inside the rule.

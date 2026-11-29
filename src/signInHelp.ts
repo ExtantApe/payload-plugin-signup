@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 
 import type { CollectionSlug, Payload } from 'payload'
 
-import { allowed, tellStaff } from './flow.js'
+import { allowed, answerOnTime, tellStaff } from './flow.js'
 import type { ID, Req, ResolvedSignup, StepUp } from './types.js'
 import { adminURL, normalizeEmail, requestFor, safeError, signupOf, SignupError, validEmail } from './util.js'
 
@@ -106,7 +106,9 @@ export type HelpResult = { ok: true; message: string }
  * stored, so the form can't be used to fill the managers' list. No account is ever looked up, so an address with an
  * account and one without are treated alike.
  *
- * Limited per network address (`help`) and per typed address (`helpEmail`); a limiter that breaks refuses. With
+ * Limited site-wide (`helpSite`), per network address (`help`, only with a `clientAddress`) and per typed address
+ * (`helpEmail`); a limiter that breaks refuses. Answered after `answerAfterMs`, whatever happened, and the staff
+ * notice goes after the answer (give `waitUntil` on a serverless host). With
  * `scopeField`, the request keeps the site from `scopeFor`, and a request with no site is refused. Refusals throw a
  * `SignupError`: `email`, `busy` (429) or `unavailable` (503).
  */
@@ -116,8 +118,10 @@ export async function requestSignInHelp(payload: Payload, input: HelpInput, req:
   const email = normalizeEmail(input?.email)
   if (!validEmail(email)) throw new SignupError('email', 'Please enter a valid email address.')
   const message = typeof input?.message === 'string' ? input.message.trim().slice(0, 1000) : ''
-  // Without a known address, every such request shares one "unknown" count.
-  if (!(await allowed(payload, 'help', o.clientAddress(r) ?? 'unknown', r)) || !(await allowed(payload, 'helpEmail', email, r)))
+  // A site-wide count first, then per network address (only when the host says how to read one), then per typed
+  // address. Without a known address, the site-wide count is what holds.
+  const address = o.clientAddress(r)
+  if (!(await allowed(payload, 'helpSite', 'all', r)) || (address !== null && !(await allowed(payload, 'help', address, r))) || !(await allowed(payload, 'helpEmail', email, r)))
     throw new SignupError('busy', 'Too many requests for help right now. Please try again in an hour.', 429)
   const unavailable = () => new SignupError('unavailable', 'We couldn\'t take your request just now. Please try again later.', 503)
 
@@ -130,24 +134,32 @@ export async function requestSignInHelp(payload: Payload, input: HelpInput, req:
     }
     if (site === null) throw unavailable()
   }
-  let offered: boolean
-  try {
-    offered = (await runs(payload, o, keyOf(payload, typed(email)), now.getTime())) >= o.signInHelp.helpAfterRuns
-  } catch (error) {
-    // Fail closed: an answer of "thanks" here would promise help that nobody was asked for.
-    payload.logger.error({ err: safeError(error), msg: 'signup: sign-in failures not readable, so a help request was refused' })
-    throw unavailable()
-  }
-  const answer: HelpResult = { ok: true, message: HELP_RECEIVED }
-  if (!offered) return answer
-  const help = (await payload.create({
-    collection: o.help as CollectionSlug,
-    data: { email, ...(message ? { message } : {}), ...(o.scopeField ? { site: String(site) } : {}) } as never,
-    ...sys,
-    context: { signupInternal: true },
-  })) as Doc
-  await tellStaff(payload, { about: 'signInHelp', help, url: adminURL(payload, o.help, help.id as ID) }, r)
-  return answer
+  // From here on, what happens depends on the address, so the time to the answer mustn't: it comes after
+  // `answerAfterMs`, stored or not, and the staff notice is never awaited.
+  const answerAt = performance.now() + o.answerAfterMs
+  const stored = (async () => {
+    let offered: boolean
+    try {
+      offered = (await runs(payload, o, keyOf(payload, typed(email)), now.getTime())) >= o.signInHelp.helpAfterRuns
+    } catch (error) {
+      // Fail closed: an answer of "thanks" here would promise help that nobody was asked for.
+      payload.logger.error({ err: safeError(error), msg: 'signup: sign-in failures not readable, so a help request was refused' })
+      throw unavailable()
+    }
+    if (!offered) return null
+    return (await payload.create({
+      collection: o.help as CollectionSlug,
+      data: { email, ...(message ? { message } : {}), ...(o.scopeField ? { site: String(site) } : {}) } as never,
+      ...sys,
+      context: { signupInternal: true },
+    })) as Doc
+  })()
+  const told = stored.then(
+    (help) => (help ? tellStaff(payload, { about: 'signInHelp', help, url: adminURL(payload, o.help, help.id as ID) }, r) : undefined),
+    () => undefined,
+  )
+  await answerOnTime(payload, answerAt, stored, told)
+  return { ok: true, message: HELP_RECEIVED }
 }
 
 /** Delete failure records past their 7 days and help requests past their retention. Called by `pruneSignupRequests`. */

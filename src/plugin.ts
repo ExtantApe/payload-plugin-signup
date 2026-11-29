@@ -1,4 +1,4 @@
-import { APIError, AuthenticationError, Forbidden, type Access, type CollectionConfig, type Config, type Plugin } from 'payload'
+import { APIError, AuthenticationError, Forbidden, LockedAuth, type Access, type CollectionConfig, type Config, type Plugin } from 'payload'
 
 import { attemptsCollection, failuresCollection, helpCollection, requestsCollection, settingsGlobal, signupStatusField } from './collections.js'
 import { defaultEmails } from './emails.js'
@@ -6,7 +6,7 @@ import { signInHelpEndpoints, signupEndpoints } from './endpoints.js'
 import { flushAfterCommit } from './flow.js'
 import { MODES, type ResolvedSignup, type SignupMode, type SignupPluginOptions } from './types.js'
 import { recordSignInFailure } from './signInHelp.js'
-import { defaultClientAddress, refuseUnique, safeError, validEmail } from './util.js'
+import { noClientAddress, refuseUnique, safeError, validEmail } from './util.js'
 
 /** Where the address typed at sign-in is kept on the request's context, so a failure can be recorded after the fact. */
 const TYPED = 'signupSignInEmail'
@@ -17,6 +17,20 @@ const lockedMode = (forced: SignupPluginOptions['forceMode']): SignupMode | null
   const v = forced === undefined ? process.env.SIGNUP_MODE?.trim() : forced
   if (!v) return null
   return MODES.includes(v as SignupMode) ? (v as SignupMode) : 'closed'
+}
+
+/**
+ * Fail closed: approving, declining and confirming each write more than one document, so without transactions a
+ * failure part-way could leave them out of step. The host may accept that by name, with `allowWithoutTransactions`.
+ */
+async function refuseWithoutTransactions(payload: Parameters<NonNullable<Config['onInit']>>[0], allowed: boolean): Promise<void> {
+  if (allowed) return
+  const id = await payload.db.beginTransaction?.().catch(() => null)
+  if (id) {
+    await payload.db.rollbackTransaction(id).catch(() => undefined)
+    return
+  }
+  throw new Error('Sign-up: this database has no transactions (MongoDB needs a replica set). Use one, or set `allowWithoutTransactions: true` to start anyway.')
 }
 
 /**
@@ -47,8 +61,9 @@ export const signupPlugin =
       emails: { ...defaultEmails, ...options.emails },
       urls: options.urls,
       rateLimit: options.rateLimit,
-      limits: { address: 5, email: 3, site: 200, verify: 20, help: 5, helpEmail: 3, ...options.limits },
-      clientAddress: options.clientAddress ?? defaultClientAddress,
+      limits: { address: 5, email: 3, site: 200, verify: 20, help: 5, helpEmail: 3, helpSite: 20, staffNotice: 30, ...options.limits },
+      clientAddress: options.clientAddress ?? noClientAddress,
+      allowWithoutTransactions: options.allowWithoutTransactions === true,
       verifyHuman: options.verifyHuman,
       manage: options?.access?.manage as Access,
       scopeField: options.scopeField,
@@ -118,14 +133,16 @@ export const signupPlugin =
           ...(auth.hooks?.beforeLogin ?? []),
         ],
         // Payload runs this for REST requests that failed. A wrong password and an address nobody has both end in
-        // the same error, and both are recorded against what was typed. Refusals of other kinds (a waiting account
-        // with the right password, a locked or unverified one) aren't failures. Recording never changes the answer.
+        // the same error, and both are recorded against what was typed. With Payload's lock on (`maxLoginAttempts`),
+        // a locked account answers with its own error instead, and that is recorded too, so an address with an
+        // account counts the same as one without. Other refusals (a waiting account with the right password, an
+        // unverified one) aren't failures. Recording never changes the answer.
         afterError: [
           ...(o.signInHelp
             ? [
                 (async ({ context, error, req }) => {
                   const typed = context?.[TYPED]
-                  if (typeof typed !== 'string' || !(error instanceof AuthenticationError)) return
+                  if (typeof typed !== 'string' || !(error instanceof AuthenticationError || error instanceof LockedAuth)) return
                   delete context[TYPED]
                   await recordSignInFailure(req.payload, typed).catch((e: unknown) => req.payload.logger.error({ err: safeError(e), msg: 'signup: a failed sign-in was not recorded' }))
                 }) satisfies NonNullable<NonNullable<CollectionConfig['hooks']>['afterError']>[number],
@@ -147,6 +164,7 @@ export const signupPlugin =
       // Checked on the finished config, so a field or index another plugin adds counts too, then on the database.
       onInit: async (payload) => {
         await refuseUnique(payload)
+        await refuseWithoutTransactions(payload, o.allowWithoutTransactions)
         await config.onInit?.(payload)
       },
     }

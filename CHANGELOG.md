@@ -2,15 +2,25 @@
 
 ## Unreleased
 
-Three optional features, all off until set. Nothing changes for a site that sets none of them, apart from two new numbers in what `pruneSignupRequests` returns.
+Three optional features, all off until set, and four changes to existing behavior that every site should read before upgrading.
+
+Changes to existing behavior:
+
+- **The plugin won't start on a database without transactions** (MongoDB needs a replica set) unless the host sets the new option `allowWithoutTransactions: true`. Without transactions, the account is activated only after the request is saved as approved, and if that fails, the account and the request are set back to waiting.
+- **`onApprove` now runs before the account is activated**, for staff approvals, open mode and automatic approval alike. If it throws, the account stays unable to sign in. It's given the account as it will be, with `signupStatus: 'active'`.
+- **The client address is no longer read from headers by default.** `clientAddress` now defaults to none, and without an address the per-address limits are skipped while the site-wide ones hold. A host behind one proxy that sets `x-real-ip` (Vercel does) passes the new export `addressFromProxyHeaders` to keep the earlier counting. A host's own `rateLimit` is no longer asked about an `unknown` key.
+- New rate-limit kind `staffNotice` (30 an hour, site-wide). A host's own `rateLimit` is asked about it whenever `notifyStaff` is set, so make sure it answers for kinds it doesn't know.
+
+New features:
 
 - New option `autoApprove`, for approval mode. Once a person has confirmed, the site's function is asked about the waiting request and its account. An answer of exactly `true` approves it through the same save staff make, so `onApprove`, the approved email and the decision time are the same, with **Decided by** left empty. Any other answer, a thrown error, a request a check flagged, an account that isn't there and waiting, or an approval that fails leaves it waiting for staff. Confirming then answers `active`. Inside a caller's own transaction it isn't tried.
 - New option `notifyStaff`: a list of addresses or a function, told when a confirmed request is left for staff, with the reason, and when a sign-in help request is stored. A request approved automatically or in open mode sends nothing. New email `emails.staffNotice`, which by default gives the reason and an admin link and leaves out the person's details.
 - New option `signInHelp`. Failed sign-ins through Payload's REST login are recorded against the typed address, whether or not an account has it, as a keyed hash, a kind and a time, kept 7 days. New functions `needsStepUp` (`'yes'`, `'no'` or `'unknown'`, after 3 failures in an hour by default), `needsSignInHelp` (after 2 runs in 7 days by default), `recordSignInFailure` for a site's own form, and `requestSignInHelp`, also at `POST /api/signup/sign-in-help`. A help request is stored only for an address that would be offered help, with the same answer either way, two rate limits that fail closed, and no account lookup. New collections `sign-in-failures` (closed to everyone) and `sign-in-help` (managers only, no create over the API, typed fields fixed, Handled deletes, 90 days). With `scopeField`, `signInHelp.sites` is required and decides which sites a manager sees. The plugin locks no accounts.
 - `pruneSignupRequests` also deletes old failure records and help requests, and returns `signInFailures` and `helpRequests` beside the counts it had.
-- New rate-limit kinds `help` and `helpEmail`. A site's own `rateLimit` function is asked about them only when `signInHelp` is on.
+- New rate-limit kinds `help`, `helpEmail` and `helpSite` (20 an hour, site-wide). A site's own `rateLimit` function is asked about them only when `signInHelp` is on.
+- A help request is answered after `answerAfterMs`, whether or not it was stored, and the staff notice goes out after the answer. With Payload's lock on, tries at a locked account are recorded as failures, so sign-in help treats an address with an account and one without alike.
 
-Tested: 228 tests on a real MongoDB in memory (single-node replica set), 50 of them new, with the typecheck, the build and the leak check. Stub mailers throughout, and stand-ins for a database read or write that fails. 16 mutations of the new guards each fail a test (one survived at first, and its test was tightened). Not tested: a real site, real email, a real sign-in form or bot check, GraphQL sign-in, a tenant plugin beside `signInHelp.sites`, other databases, several server instances.
+Tested: 241 tests on a real MongoDB in memory (single-node replica set), 63 of them new, including a site with transactions turned off and one with Payload's default lock, with the typecheck, the build and the leak check. Stub mailers throughout, and stand-ins for a database read or write that fails. 26 mutations of the new guards each fail a test. Not tested: a real site, real email, a real sign-in form or bot check, GraphQL sign-in, a tenant plugin beside `signInHelp.sites`, other databases, several server instances, a request save that fails after activation without transactions.
 
 ## 0.3.1 (2026-11-28)
 

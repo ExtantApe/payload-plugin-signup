@@ -4,6 +4,7 @@ import { buildConfig, getPayload, handleEndpoints, type Config, type Payload, ty
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { HELP_RECEIVED, needsSignInHelp, needsStepUp, pruneSignupRequests, recordSignInFailure, requestSignInHelp, signupPlugin, type StaffNotice } from '../src/index.js'
+import { addressFromProxyHeaders } from '../src/index.js'
 
 // Sign-in help: failed sign-ins by typed address, the step-up and help answers, and help requests for managers.
 // Made-up people at example.com and two made-up sites, on a throwaway in-memory database.
@@ -75,6 +76,7 @@ beforeAll(async () => {
       admin: { user: 'users' },
       plugins: [
         signupPlugin({
+          clientAddress: addressFromProxyHeaders,
           answerAfterMs: 500,
           access: { manage: (({ req: r }: { req: PayloadRequest }) => (manageAnswer ? manageAnswer() : (r.user as Doc | null)?.role === 'staff')) as never },
           scopeField: 'site',
@@ -329,6 +331,78 @@ describe('a help request', () => {
       await expect(help(email)).rejects.toMatchObject({ code: 'busy', status: 429 })
     }
     expect(await helps(none)).toHaveLength(3)
+  })
+
+  it('limits requests for the whole site (helpSite), from any network and for any typed address', async () => {
+    const o = payload.config.custom!.signup as Doc
+    o.limits.helpSite = 3
+    try {
+      for (let i = 0; i < 3; i++) expect(await help(fresh(), 'site-a', undefined, `203.0.113.${70 + i}`)).toMatchObject({ ok: true })
+      await expect(help(fresh(), 'site-a', undefined, '203.0.113.79')).rejects.toMatchObject({ code: 'busy', status: 429 })
+    } finally {
+      o.limits.helpSite = 20
+    }
+  })
+
+  it('with no known client address, counts no shared per-address bucket, so one visitor can\'t close the form for everyone', async () => {
+    const o = payload.config.custom!.signup as Doc
+    const was = o.clientAddress
+    o.clientAddress = () => null
+    try {
+      for (let i = 0; i < 7; i++) expect(await help(fresh())).toMatchObject({ ok: true })
+    } finally {
+      o.clientAddress = was
+    }
+    const kinds = ((await payload.find({ collection: 'signup-attempts' as never, pagination: false, depth: 0, overrideAccess: true })).docs as Doc[]).map((d) => d.kind)
+    expect(kinds).not.toContain('help')
+    expect(kinds.filter((k) => k === 'helpSite')).toHaveLength(7)
+  })
+
+  it('caps staff notices for the whole site (staffNotice); requests past it are still stored', async () => {
+    const o = payload.config.custom!.signup as Doc
+    o.limits.staffNotice = 1
+    try {
+      const [first, second] = [fresh(), fresh()]
+      await fail(first, 6)
+      await fail(second, 6)
+      await help(first)
+      await help(second)
+      await vi.waitFor(() => expect(notices).toHaveLength(1))
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(notices).toHaveLength(1)
+      expect((await helps()).map((h) => h.email).sort()).toEqual([first, second].sort())
+    } finally {
+      o.limits.staffNotice = 30
+    }
+  })
+
+  it('answers after the set time whether or not it stored anything, and never waits for the staff notice', async () => {
+    const o = payload.config.custom!.signup as Doc
+    const was = o.notifyStaff
+    let release = () => undefined as void
+    o.notifyStaff = (notice: Doc) => new Promise<void>((resolve) => (release = () => (notices.push(notice as never), resolve())))
+    try {
+      const offered = fresh()
+      await fail(offered, 6)
+      const timed = async (email: string) => {
+        const start = performance.now()
+        const answer = await help(email)
+        return { answer, ms: performance.now() - start }
+      }
+      const stored = await timed(offered)
+      const other = await timed(fresh())
+      expect(stored.answer).toEqual(other.answer)
+      for (const t of [stored, other]) {
+        expect(t.ms).toBeGreaterThanOrEqual(490)
+        expect(t.ms).toBeLessThan(1500)
+      }
+      // The notice was still waiting when the answer went out.
+      expect(notices).toEqual([])
+      release()
+      await vi.waitFor(() => expect(notices).toHaveLength(1))
+    } finally {
+      o.notifyStaff = was
+    }
   })
 
   it('refuses when the limiter breaks (fail closed)', async () => {

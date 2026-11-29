@@ -2,6 +2,24 @@
 
 Newest first.
 
+## 2026-11-29: transactions, approval order and limits
+
+Suite: 228 tests before, 241 after (`npx vitest run`). Made-up people at example.com.
+
+| Promise | Tests |
+| --- | --- |
+| Without transactions the plugin won't start unless `allowWithoutTransactions: true` | `test/transactions.test.ts`, `starting up` (2) |
+| `onApprove` runs while the account can't sign in, and is given it as it will be; a refusal leaves the account waiting on the automatic and the staff path; a failed activation sets the account and the request back to waiting | `approving without transactions` (4) |
+| Help requests are capped for the whole site; staff notices are capped for the whole site and the requests are still stored | `test/sign-in-help.test.ts`, `limits requests for the whole site…`, `caps staff notices…` |
+| With no client address, no shared per-address bucket for help or sign-up | `with no known client address…` (help), `with no known address, skips the per-address limit…` (sign-up) |
+| A help request is answered after the set time, stored or not, without waiting for the notice | `answers after the set time…` |
+| With Payload's default lock, a locked account's failures count, so step-up and help answer the same for an address with an account and one without; the help answer and its time match with a slow notice | `test/sign-in-help-lock.test.ts` (2) |
+| The default client address reads no headers | `test/sign-in-help-lock.test.ts`, `the default client address` |
+
+- **Mutation checks.** 10 mutations, each a Python string replace on one file, restored afterwards. All 10 fail a test: the locked-account error not recorded; the startup check removed; `onApprove` moved back after activation; the undo removed (it survived at first, because Payload leaves a promise on `req.transactionID` without transactions, so the deferred path never ran; the code now awaits it, and the mutation fails the test); the site-wide help limit removed; the notice cap removed; the notice awaited; a shared bucket for help and for sign-up with no address; a default that reads `x-forwarded-for`.
+- **Now covered.** Timing of a stored help request against one that isn't, and Payload's lock, both skipped in the entry below.
+- **Skipped.** A request save that fails after a successful activation without transactions: the code covers it by activating after the save, but no stand-in for a failed save was written. Payload's own sign-in answer for a locked account, which is Payload's. Other databases.
+
 ## 2026-11-29: automatic approval, the staff notice and sign-in help
 
 Suite: 178 tests before, 228 after (`npx vitest run`). Made-up applicants and typed addresses at example.com, two made-up sites.
@@ -24,7 +42,7 @@ Suite: 178 tests before, 228 after (`npx vitest run`). Made-up applicants and ty
 - **Mutation checks.** 16 mutations, each a Python string replace on one file, restored byte for byte (checked by SHA-256). 15 failed the suite on the first run. The one that survived was approval tried inside a caller's transaction: the request isn't committed yet there, so the approval found nothing to approve and the result looked the same. Its test now also checks what staff are told, and the mutation fails it. The 16: a falsy-only check on the rule's answer; the flag check removed; any mode; the confirming user kept as reviewer; an active account accepted; approval tried inside a caller's transaction; any signed-in user as manager; loose `'all'`; unchecked site ids; typed fields editable; Handled not deleting; every address stored; the typed-address limit removed; a request with no site stored; every REST error recorded; the address stored unhashed.
 - **Skipped.** GraphQL sign-in, which Payload gives no collection error hook. Timing differences between a stored help request and one that isn't: both depend only on what was typed, never on an account. Two failures in the same millisecond, which can count toward one run only. Payload's own account lock, which is the site's setting.
 
-## 2026-11-27: the 0.3.0 changes (K891)
+## 2026-11-27: the 0.3.0 changes
 
 Suite: 61 tests before, 178 after (`npx vitest run`).
 

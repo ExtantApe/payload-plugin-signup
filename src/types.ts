@@ -99,8 +99,11 @@ export type SignInHelpOptions = {
   sites?: (args: { req: PayloadRequest }) => ID[] | 'all' | Promise<ID[] | 'all'>
 }
 
-/** What a rate limit is counting. `help` and `helpEmail` count sign-in help requests, per network address and per typed address. */
-export type LimitKind = 'address' | 'email' | 'site' | 'verify' | 'help' | 'helpEmail'
+/**
+ * What a rate limit is counting. `help`, `helpEmail` and `helpSite` count sign-in help requests, per network address,
+ * per typed address and for the whole site. `staffNotice` counts notices to staff, for the whole site.
+ */
+export type LimitKind = 'address' | 'email' | 'site' | 'verify' | 'help' | 'helpEmail' | 'helpSite' | 'staffNotice'
 /** Returns true to allow. Throwing, or anything else, refuses (fail closed). */
 export type RateLimit = (kind: LimitKind, key: string, req: Req) => boolean | Promise<boolean>
 
@@ -118,13 +121,21 @@ export type SignupPluginOptions = {
   confirmChecks?: ConfirmCheck[]
   /** Map a request's details onto the new user. Default: copies `name` when there is one. */
   toUser?: (data: Record<string, unknown>) => Record<string, unknown>
-  /** After approval (or verification in open mode), inside the same transaction: give roles, memberships. Throw to refuse. */
+  /**
+   * On approval (or verification in open mode), inside the same transaction: give roles, memberships. Throw to refuse.
+   * It runs before the account is activated, so a refusal leaves the account unable to sign in. `user` is the account
+   * as it will be, with `signupStatus: 'active'`.
+   */
   onApprove?: (args: { user: Record<string, unknown>; request: Record<string, unknown>; req: Req; payload: Payload }) => void | Promise<void>
   /**
    * Approve a confirmed request without staff, in approval mode. Asked once the person has confirmed, with the waiting
    * request and its account, and only when no check flagged the request. Only an answer of exactly `true` approves,
    * through the same save staff make (`onApprove`, the approved email, the decision time), with nobody recorded as
    * having decided. Anything else, a thrown error included, leaves the request waiting for staff. Keep it to reading.
+   *
+   * It isn't given the request's `userData`, so a check that marks a minor only through `userData` doesn't stop it.
+   * Have such a check also return a `flag` (a flagged request is never put to `autoApprove`), or look at the account
+   * itself inside the rule.
    */
   autoApprove?: (args: { request: Record<string, unknown>; user: Record<string, unknown>; req: PayloadRequest; payload: Payload }) => boolean | Promise<boolean>
   /**
@@ -144,10 +155,26 @@ export type SignupPluginOptions = {
   urls?: { verify?: (token: string) => string; signIn?: string; resetPassword?: string }
   /** The site's rate limiter. Default: a built-in one that stores hashed keys only. Yours must hold its limit when tries arrive at once. */
   rateLimit?: RateLimit
-  /** Built-in limiter's limits per hour. Defaults: 5 per address, 3 per email, 200 site-wide, 20 verify attempts per address, and for sign-in help requests 5 per address (`help`) and 3 per typed address (`helpEmail`). */
+  /**
+   * Built-in limiter's limits per hour. Defaults: 5 per address, 3 per email, 200 site-wide, 20 verify attempts per
+   * address, for sign-in help requests 5 per address (`help`), 3 per typed address (`helpEmail`) and 20 site-wide
+   * (`helpSite`), and 30 staff notices site-wide (`staffNotice`).
+   */
   limits?: Partial<Record<LimitKind, number>>
-  /** The person's network address, for rate limits. Default: the first `x-forwarded-for` entry, else `x-real-ip`. */
+  /**
+   * The person's network address, for the per-address rate limits. Default: none, because a forwarded header can say
+   * anything unless the host's own proxy sets it. Without an address, the per-address limits are skipped and the
+   * site-wide ones still apply. Give a function you trust for your hosting, such as `addressFromProxyHeaders` behind
+   * a proxy that overwrites `x-real-ip` (Vercel does).
+   */
   clientAddress?: (req: Req) => string | null
+  /**
+   * Start without database transactions. Default false: the plugin refuses to start when the database has none, because
+   * approving, declining and confirming each write more than one document. Set it only if you accept that a failure
+   * part-way can leave a request and its account out of step. The account is still activated last, and set back to
+   * waiting if that fails.
+   */
+  allowWithoutTransactions?: boolean
   /** A human check, such as Turnstile. Returns true for a person; false or throwing refuses. */
   verifyHuman?: (args: { token: string | undefined; address: string | null; req: Req }) => boolean | Promise<boolean>
   /**
@@ -211,6 +238,7 @@ export type ResolvedSignup = Required<Pick<SignupPluginOptions, 'retentionDays' 
   rateLimit?: RateLimit
   limits: Record<LimitKind, number>
   clientAddress: NonNullable<SignupPluginOptions['clientAddress']>
+  allowWithoutTransactions: boolean
   verifyHuman?: SignupPluginOptions['verifyHuman']
   manage: Access
   scopeField?: string
