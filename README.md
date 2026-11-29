@@ -4,6 +4,8 @@ Sign-up for Payload: open, approval, invite-only or closed, switched in the admi
 
 **Status:** 0.3.1 is the latest release, on npm as `@extantape/payload-plugin-signup`. A site on 0.2.0 should upgrade, following [Upgrading from 0.2.0](#upgrading-from-020). 0.2.0 added a JSON endpoint that reads a request's details by its confirm token, and with `scopeField` a sign-up link works only on the site it was asked on. 0.1.1 brought the confirm page's details, checks again at confirm, the request itself handed to checks, and cookies from checks. 178 tests pass against a real MongoDB (in memory, single-node replica set) on Payload 3.92, covering the four modes, confirming, approving and declining, account ownership, request answers, logs, rate limits, access, rollback and retention. An independent security read found two problems before release, both fixed and tested (see [docs/decisions.md](docs/decisions.md)). Nothing has run on a real site yet, and no real email has been sent: the tests capture email. Integration into a real site is next.
 
+**On main, not released yet:** automatic approval in approval mode (`autoApprove`), a staff notice (`notifyStaff`) and sign-in help (`signInHelp`). They add 50 tests, for 228 in all, on the same in-memory MongoDB. Some failures in those tests are stand-ins: a read or a write made to fail. None of it has run on a real site, sent real email, or been used from a real sign-in form.
+
 ## What it does
 
 - **Four modes**, chosen in **Sign-up settings** in the admin and in force at once, with no deploy:
@@ -19,6 +21,9 @@ Sign-up for Payload: open, approval, invite-only or closed, switched in the admi
   - **Nothing on `signup-requests` can be unique.** The plugin throws at startup if any field there has `unique`, or any entry in `indexes` does, including ones another plugin adds. It checks again for each sign-up request that gets past the mode, the human check and the site and address limits, including on a site started without `onInit`. Don't enforce uniqueness with your own validator or hook either. On MongoDB it also reads the collection's real indexes, at startup and again in that same check. If any index besides `_id` is unique, or is being made unique (`prepareUnique`), the site won't start, and a running one answers each request that reaches the check with a 500 and saves nothing. It does the same if it can't read the list, so the database user needs `listIndexes`, which MongoDB's `read` and `readWrite` roles include. A collection that doesn't exist yet is fine. With `disableDBConnect` and `onInit` on, startup fails after about 10 seconds (not tested). The check adds one database read to each request that reaches it (about 0.2 ms against a local test database, and about one round trip over a network). On other databases, SQL included, **the plugin doesn't read indexes**, so keeping them free of unique ones is up to you. A request there can get 503 `checkFailed` while a unique index is in place, and the index still has to be removed.
 - **A set time to answer:** a request that reaches the per-email step is answered after a set time (`answerAfterMs`, 2 seconds by default), counted from after your checks. The email is sent in the background and the answer never waits for it. See [Answer time and serverless hosts](#answer-time-and-serverless-hosts).
 - **Staff decide in the admin.** Open a request and set Status to Approved or Declined, or select several and use Edit. A waiting request can only be approved or declined; nothing else on it can be changed. Approving activates the account, runs your `onApprove` (roles, memberships), and emails "You're in". Declining deletes the account, which never signed in, and sends a polite email with your optional note. If `onApprove` fails, nothing changes and no email goes out.
+- **Automatic approval** (`autoApprove`, optional), in approval mode. Once the person has confirmed, your function is asked about the waiting request and its account. If it answers exactly `true`, the request is approved through the same save staff make: the account is activated, `onApprove` runs, "You're in" goes out, and the decision time is kept with **Decided by** left empty. Any other answer leaves the request waiting for staff, and so does a thrown error, an account that isn't there and waiting, or an approval that doesn't go through. A request that a check flagged is never put to your function. See [Automatic approval and the staff notice](#automatic-approval-and-the-staff-notice).
+- **A staff notice** (`notifyStaff`, optional) when something is left for staff: a confirmed request that wasn't approved automatically, or a new sign-in help request. A request approved automatically, or in open mode, sends staff nothing.
+- **Sign-in help** (`signInHelp`, optional, off by default). Each failed sign-in through Payload's REST login is recorded against the address that was typed, whether or not an account has it. Only a keyed hash of the address, the kind and the time are stored, for 7 days. From that record the plugin answers two questions for your sign-in form: whether a try should pass an extra check of yours first (`needsStepUp`), and whether to offer help (`needsSignInHelp`). A help request is kept for managers only when the typed address would be offered help. The plugin locks no accounts. See [Sign-in help](#sign-in-help).
 - **Your checks** run before anything is stored, for example an age gate. A check can refuse with a message, flag the request for staff ("minor"), or add values to the new account. Answers meant only for checks (`answers`, such as a birth month and year) are never stored. A check that breaks refuses the request. See [Checks](#checks).
 - **Checks again at confirm** (`confirmChecks`, optional): run when the person confirms, before the account is made, with the stored details and flag but never the check-only answers. A refusal declines the request; a check that breaks refuses for now and the link still works later.
 - **Rate limits** per network address, per email and site-wide. Past the email limit, nothing happens, with the same answer. Use your own limiter, or the built-in one, which stores only hashed keys. A limiter that breaks refuses.
@@ -27,7 +32,7 @@ Sign-up for Payload: open, approval, invite-only or closed, switched in the admi
   - The site-wide limit (200 an hour) is a cheap way for anyone to block sign-up for an hour. On a public site, use `verifyHuman` (Turnstile or similar) as well.
 - **No back door:** once a site has users, an account can't be created by a signed-out API call. Accounts come through sign-up, from staff, or from your own code.
 - **Logs:** when something fails, the plugin logs a fixed message with the error's name and a code. Only names and codes on its own list are repeated; an unlisted name shows as `Error` with no code, and an unlisted code is left out. It leaves out the error's message, stack and other details. This covers the plugin's own log lines. What Payload, your mail adapter or your own functions log is up to them.
-- **Retention:** requests decided, abandoned or never confirmed are deleted after 90 days (`retentionDays`), with any account that was never confirmed. Waiting requests stay until someone decides them. Run `pruneSignupRequests(payload)` daily.
+- **Retention:** requests decided, abandoned or never confirmed are deleted after 90 days (`retentionDays`), with any account that was never confirmed. Waiting requests stay until someone decides them. With sign-in help, failure records are deleted after 7 days and help requests after 90 (`signInHelp.retentionDays`). Run `pruneSignupRequests(payload)` daily: it does all of this, and nothing is deleted without it.
 - **A human check** (Turnstile or similar) through `verifyHuman`. Nothing is wired by default; on a public site, wire one.
 - **Who manages it is yours to say, and required.** `access.manage` decides who sees and decides requests and changes the mode, and only an exact `true` counts: see [Access](#access). The plugin won't start without it, so a site can't leave the queue open to every signed-in member. `signupStatus` is shown only to the account itself and to managers. What checks set for the account (a minor flag, say) is kept out of the queue's view.
 
@@ -75,7 +80,7 @@ export default buildConfig({
 })
 ```
 
-Build the collections' indexes before first use (`signup-requests`, `signup-attempts`, and the new `signupStatus` on your users). If you build your own confirm page, show what was asked for with `readSignupRequest`, ask for the password there and post `{ token, password }`; never confirm when the page loads. With a tenant plugin, pass `scopeField` and `scopeFor`, and add `signup-requests` to your tenant plugin's collections, so each site sees its own queue. The mode setting is one for the whole install.
+Build the collections' indexes before first use (`signup-requests`, `signup-attempts`, and the new `signupStatus` on your users; with `signInHelp`, also `sign-in-failures` and `sign-in-help`). If you build your own confirm page, show what was asked for with `readSignupRequest`, ask for the password there and post `{ token, password }`; never confirm when the page loads. With a tenant plugin, pass `scopeField` and `scopeFor`, and add `signup-requests` to your tenant plugin's collections, so each site sees its own queue. The mode setting is one for the whole install.
 
 ## Answer time and serverless hosts
 
@@ -98,6 +103,71 @@ signupPlugin({ waitUntil: (work) => after(work), access })
 ```
 
 It's called once for each request that reaches this step, whatever the outcome, with a promise that never rejects. Next's `after` only works while a request is being handled, so if your own scripts call `submitSignup` outside one, use a function that allows for that. If `waitUntil` throws, the request is still answered and the log says so. A host with no way to keep working after the answer can't promise the email is sent. Without `waitUntil`, the log warns whenever an email is still sending at the answer.
+
+## Automatic approval and the staff notice
+
+```ts
+signupPlugin({
+  access,
+  // Asked once the person has confirmed, in approval mode. Only exactly `true` approves.
+  autoApprove: async ({ request, user, req, payload }) => looksFine(request.details),
+  // A list of addresses, or your own function.
+  notifyStaff: ['queue@example.com'],
+})
+```
+
+| Option | What it takes | Default |
+| --- | --- | --- |
+| `autoApprove` | `({ request, user, req, payload }) => boolean`. `request` is the waiting request, without the link's hash or what checks set for the account. `user` is its account. | None: every request waits for staff |
+| `notifyStaff` | A list of email addresses, or `(notice) => void` with `{ about, reason, request or help, url, req, payload }` | None: nobody is told |
+| `emails.staffNotice` | The email sent to a `notifyStaff` list | A short email with the reason and a link to the request in the admin. It leaves out the person's name, address and details |
+
+- Your function is asked only in approval mode, and only about a request no check flagged. A flag from `checks` or `confirmChecks` always sends the request to staff.
+- Keep it to reading. It runs after the confirm is saved, so the request is already waiting if anything in it fails.
+- The approval is an ordinary save of the request with Status set to Approved, made with no user. Your own hooks on `signup-requests` see it as they see a staff approval.
+- `POST /api/signup/verify` and `verifySignup` answer `active` for a request approved this way, and the person gets "You're in" without the "request is in" email.
+- If `onApprove` throws, or staff decide the request in the same moment, the automatic approval changes nothing and the request is left as it was.
+- Inside your own transaction, automatic approval isn't tried. The request waits for staff.
+- A notice has a `reason`: `waiting` (automatic approval wasn't tried), `flagged`, `notApproved` (your function didn't answer `true`) or `failed`. A notice that can't be sent is logged and changes nothing.
+
+## Sign-in help
+
+```ts
+signupPlugin({ access, signInHelp: true })
+
+// In your own sign-in form's server code:
+import { needsStepUp, needsSignInHelp, recordSignInFailure, requestSignInHelp } from '@extantape/payload-plugin-signup'
+
+if ((await needsStepUp(payload, email)) !== 'no') await myBotCheck(req) // 'unknown' counts as 'yes'
+// ...after a wrong email or password through the Local API:
+const { help } = await recordSignInFailure(payload, email)
+```
+
+| Option | What it does | Default |
+| --- | --- | --- |
+| `signInHelp` | `true`, or the settings below. Adds two collections, one endpoint and a hook on your users' REST login | Off |
+| `signInHelp.stepUpAfter` | Failures for one typed address before `needsStepUp` answers `yes` | 3 |
+| `signInHelp.stepUpWindowMinutes` | How far back those failures count | 60 |
+| `signInHelp.helpAfterRuns` | Runs of failures in 7 days before help is offered. A run is `stepUpAfter` more failures | 2 |
+| `signInHelp.retentionDays` | Days a help request is kept if nobody ticks Handled | 90 |
+| `signInHelp.sites` | Required with `scopeField`. `({ req }) => 'all'` or a list of site ids: the sites whose help requests this manager sees | None |
+| `limits.help`, `limits.helpEmail` | Help requests an hour per network address, and per typed address | 5 and 3 |
+| `slugs.signInFailures`, `slugs.signInHelp` | The two collections' slugs | `sign-in-failures`, `sign-in-help` |
+
+| Function | Answer |
+| --- | --- |
+| `needsStepUp(payload, email)` | `'yes'`, `'no'` or `'unknown'`. It only reads. `'unknown'` means the record couldn't be read, so treat it as `'yes'` |
+| `needsSignInHelp(payload, email)` | `true` or `false`. It only reads. `false` when the record can't be read |
+| `recordSignInFailure(payload, email)` | `{ help }`, after recording one failure. It throws if the record can't be written |
+| `requestSignInHelp(payload, { email, message? }, req)` | `{ ok: true, message }`, or a `SignupError`: `email`, `busy` or `unavailable` |
+
+- **What is recorded.** A failed sign-in is a wrong password or an address nobody has. Payload answers both with the same error, and both are recorded against the typed address in the same way, so the record can't show which addresses have accounts. The stored row has a keyed hash of the address (HMAC with your Payload secret), the kind and the time. A sign-in that worked isn't recorded. A waiting account with the right password, and an account Payload has locked or not verified, aren't recorded either.
+- **Where it is recorded.** The plugin records failures from Payload's REST login (`POST /api/users/login`) by itself. Payload runs no hook when a Local API sign-in fails, so a form that calls `payload.login` records the failure with `recordSignInFailure`. GraphQL sign-ins aren't recorded.
+- **The step-up check is yours.** The plugin only answers whether one is needed. It doesn't run a bot check and doesn't refuse a sign-in.
+- **Locks.** The plugin locks nothing. Payload has its own lock (`auth.maxLoginAttempts`, 5 by default), which tells a locked account apart from an address nobody has. Set it to `0` on your users collection if you want no locks.
+- **Help requests.** `POST /api/signup/sign-in-help` and `requestSignInHelp` take the typed address and an optional message of up to 1000 characters. The request is stored only when that address would be offered help. For any other address the answer is the same and nothing is stored. No account is looked up at any point. Both limits fail closed.
+- **Who handles them.** Managers read help requests in the admin under **Sign-in help**, and nobody creates one over the API. The typed address, the message and the site can't be edited. Ticking **Handled** and saving deletes the request.
+- **Several sites.** With `scopeField`, a help request keeps the site from `scopeFor` in a text field named `site`, and a request with no site is refused. `signInHelp.sites` says which sites a manager sees. Only `'all'` or a list of ids counts, and the plugin builds the query itself. The plugin won't start with `scopeField` and no `signInHelp.sites`. Leave `sign-in-help` out of your tenant plugin's collections.
 
 ## Upgrading from 0.2.0
 
@@ -136,8 +206,9 @@ type Check = (args: { data; answers; email; req: PayloadRequest; payload }) =>
 | `GET /api/signup/verify?token=` | | A small page: what was asked for (email and details), then choose a password and confirm |
 | `GET /api/signup/details?token=` | | `{ email, details: [{ name, label, value }] }` for your own confirm page: only the email and the `confirmShows` fields, no ids, and it never uses up the link. A used, expired or made-up token all get the same 400 `badLink`. Counts against the `verify` rate limit |
 | `POST /api/signup/verify` | `{ token, password }` as JSON, or the page's form (`token`, `password`, `confirm`) | JSON `{ status: 'pending' or 'active' }`, or a page |
+| `POST /api/signup/sign-in-help` (with `signInHelp`) | `{ email, message? }` | 202 `{ ok, message }` whether or not the request was stored, or an error |
 
-Error codes: `closed`, `inviteOnly`, `email`, `details` (details that can't be accepted; the message names the fields when it can), `password`, `passwordMismatch` (the page only), `refused`, `checkFailed`, `human`, `busy`, `badLink`, `hasAccount` (an account was made for the address since they asked). The same functions are exported for your own pages: `submitSignup`, `verifySignup`, `currentMode`, and `readSignupRequest` to show what was asked for on your confirm page (it only reads; the link still works). The confirm page shows only the email and the fields you list in `confirmShows` (default none), because a mistyped address sends the link to a stranger. Hidden fields and fields with their own read access never show.
+Error codes: `closed`, `inviteOnly`, `email`, `details` (details that can't be accepted; the message names the fields when it can), `password`, `passwordMismatch` (the page only), `refused`, `checkFailed`, `human`, `busy`, `badLink`, `hasAccount` (an account was made for the address since they asked), `unavailable` (a help request that couldn't be taken). The same functions are exported for your own pages: `submitSignup`, `verifySignup`, `currentMode`, and `readSignupRequest` to show what was asked for on your confirm page (it only reads; the link still works). The confirm page shows only the email and the fields you list in `confirmShows` (default none), because a mistyped address sends the link to a stranger. Hidden fields and fields with their own read access never show.
 
 ## Access
 
@@ -152,8 +223,10 @@ Payload, so an object that looks like a query can't widen the queue to every req
 | Sign-up requests (applicants' emails and details) | Reads, decides, deletes | Nothing |
 | Sign-up settings (the mode and messages) | Reads and changes | Nothing |
 | An account's `signupStatus` | Reads | Only the account itself reads its own |
+| Sign-in help requests (typed addresses and messages) | Reads, ticks Handled, deletes. With `scopeField`, only for the sites `signInHelp.sites` gives | Nothing |
+| The record of failed sign-ins | Nothing | Nothing |
 
-Nobody creates requests or changes `signupStatus` directly: the plugin does. Each site seeing only its
+Nobody creates requests or help requests, or changes `signupStatus`, directly: the plugin does. Each site seeing only its
 own queue comes from a tenant plugin with `scopeField` (above), not from a query in `access.manage`.
 
 ## Commands

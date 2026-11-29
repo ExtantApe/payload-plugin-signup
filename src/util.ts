@@ -140,6 +140,9 @@ export const hashToken = (secret: string, token: string) => createHash('sha256')
 /** Keys for rate limits are stored hashed, never as raw addresses or emails. */
 export const hashKey = (secret: string, kind: string, key: string) => createHash('sha256').update(`${secret}:signup-limit:${kind}:${key}`).digest('hex')
 
+/** Where a document opens in the admin. */
+export const adminURL = (payload: Payload, slug: string, id: ID) => `${(payload.config.serverURL || '').replace(/\/$/, '')}${payload.config.routes.admin}/collections/${slug}/${encodeURIComponent(String(id))}`
+
 export const idOf = (v: unknown): ID | null => {
   if (v === null || v === undefined || v === '') return null
   if (typeof v === 'object') return ((v as { id?: ID }).id ?? null) as ID | null

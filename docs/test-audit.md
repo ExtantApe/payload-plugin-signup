@@ -2,6 +2,28 @@
 
 Newest first.
 
+## 2026-11-29: automatic approval, the staff notice and sign-in help
+
+Suite: 178 tests before, 228 after (`npx vitest run`). Made-up applicants and typed addresses at example.com, two made-up sites.
+
+| Promise | Tests |
+| --- | --- |
+| Exactly `true` approves the way staff do, with no reviewer, the approved email and no staff notice | `test/auto-approve.test.ts`, first two tests |
+| Any other answer, a throw or a rejection leaves the request waiting | `leaves the request for staff on any answer…`, `…when the rule throws…` |
+| A flagged request is never put to the rule; a failed `onApprove`, a missing or active account, another mode, a caller's transaction and a decision by staff in the same moment all leave it as it was | the next six tests |
+| The staff notice: nothing about the person by default, the site's own function, a failing notice, none set | `the staff notice` (4) |
+| Failed REST sign-ins are recorded the same for an address with an account and one without; only a hash, a kind and a time are stored; the answer is the same | `test/sign-in-help.test.ts`, `failed sign-ins through Payload's own login` (6) |
+| `needsStepUp`: 3 in an hour, the window, read only, `unknown` on a read error or when off | `needsStepUp` (4) |
+| `needsSignInHelp`: 2 runs in 7 days, the same for any address, false on a read error | `needsSignInHelp` (2) |
+| A help request is stored only for an offered address, with the same answer; no account lookup; both limits; every fail-closed path; the endpoint | `a help request` (11) |
+| Help requests: signed out, wrong role, another site, exact `true`, exact `'all'` or ids, no create, fixed fields, Handled deletes, the failure record closed | `who reads and handles help requests` (8) |
+| Retention of both collections; nothing added when off; startup refusals | `retention`, `setup` |
+
+- **No account lookup** is checked by watching every read the database adapter makes during two help requests: none names the users collection.
+- **Stand-ins.** Mailers; a failing read or write, made by replacing `payload.count`, `payload.create` or `payload.findByID` for one collection; sign-in help switched off on a running instance by clearing its resolved setting.
+- **Mutation checks.** 16 mutations, each a Python string replace on one file, restored byte for byte (checked by SHA-256). 15 failed the suite on the first run. The one that survived was approval tried inside a caller's transaction: the request isn't committed yet there, so the approval found nothing to approve and the result looked the same. Its test now also checks what staff are told, and the mutation fails it. The 16: a falsy-only check on the rule's answer; the flag check removed; any mode; the confirming user kept as reviewer; an active account accepted; approval tried inside a caller's transaction; any signed-in user as manager; loose `'all'`; unchecked site ids; typed fields editable; Handled not deleting; every address stored; the typed-address limit removed; a request with no site stored; every REST error recorded; the address stored unhashed.
+- **Skipped.** GraphQL sign-in, which Payload gives no collection error hook. Timing differences between a stored help request and one that isn't: both depend only on what was typed, never on an account. Two failures in the same millisecond, which can count toward one run only. Payload's own account lock, which is the site's setting.
+
 ## 2026-11-27: the 0.3.0 changes (K891)
 
 Suite: 61 tests before, 178 after (`npx vitest run`).

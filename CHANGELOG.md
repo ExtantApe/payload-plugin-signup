@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Three optional features, all off until set. Nothing changes for a site that sets none of them, apart from two new numbers in what `pruneSignupRequests` returns.
+
+- New option `autoApprove`, for approval mode. Once a person has confirmed, the site's function is asked about the waiting request and its account. An answer of exactly `true` approves it through the same save staff make, so `onApprove`, the approved email and the decision time are the same, with **Decided by** left empty. Any other answer, a thrown error, a request a check flagged, an account that isn't there and waiting, or an approval that fails leaves it waiting for staff. Confirming then answers `active`. Inside a caller's own transaction it isn't tried.
+- New option `notifyStaff`: a list of addresses or a function, told when a confirmed request is left for staff, with the reason, and when a sign-in help request is stored. A request approved automatically or in open mode sends nothing. New email `emails.staffNotice`, which by default gives the reason and an admin link and leaves out the person's details.
+- New option `signInHelp`. Failed sign-ins through Payload's REST login are recorded against the typed address, whether or not an account has it, as a keyed hash, a kind and a time, kept 7 days. New functions `needsStepUp` (`'yes'`, `'no'` or `'unknown'`, after 3 failures in an hour by default), `needsSignInHelp` (after 2 runs in 7 days by default), `recordSignInFailure` for a site's own form, and `requestSignInHelp`, also at `POST /api/signup/sign-in-help`. A help request is stored only for an address that would be offered help, with the same answer either way, two rate limits that fail closed, and no account lookup. New collections `sign-in-failures` (closed to everyone) and `sign-in-help` (managers only, no create over the API, typed fields fixed, Handled deletes, 90 days). With `scopeField`, `signInHelp.sites` is required and decides which sites a manager sees. The plugin locks no accounts.
+- `pruneSignupRequests` also deletes old failure records and help requests, and returns `signInFailures` and `helpRequests` beside the counts it had.
+- New rate-limit kinds `help` and `helpEmail`. A site's own `rateLimit` function is asked about them only when `signInHelp` is on.
+
+Tested: 228 tests on a real MongoDB in memory (single-node replica set), 50 of them new, with the typecheck, the build and the leak check. Stub mailers throughout, and stand-ins for a database read or write that fails. 16 mutations of the new guards each fail a test (one survived at first, and its test was tightened). Not tested: a real site, real email, a real sign-in form or bot check, GraphQL sign-in, a tenant plugin beside `signInHelp.sites`, other databases, several server instances.
+
 ## 0.3.1 (2026-11-28)
 
 Shorter README and changelog. No code changes, and nothing for a host to do after 0.3.0.

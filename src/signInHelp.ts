@@ -1,0 +1,161 @@
+import { createHmac } from 'node:crypto'
+
+import type { CollectionSlug, Payload } from 'payload'
+
+import { allowed, tellStaff } from './flow.js'
+import type { ID, Req, ResolvedSignup, StepUp } from './types.js'
+import { adminURL, normalizeEmail, requestFor, safeError, signupOf, SignupError, validEmail } from './util.js'
+
+type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+const sys = { overrideAccess: true, depth: 0 } as const
+const DAY = 24 * 60 * 60 * 1000
+
+/** Days a failed sign-in's record is kept and counted. Help is offered for trouble inside this time. */
+export const SIGN_IN_FAILURE_DAYS = 7
+
+/** What a help request answers, whether or not anything was stored, so the form never tells which. */
+export const HELP_RECEIVED = 'Thanks. If we can help, we\'ll be in touch by email.'
+
+const helpOf = (payload: Payload): ResolvedSignup & { signInHelp: NonNullable<ResolvedSignup['signInHelp']> } => {
+  const o = signupOf(payload)
+  if (!o.signInHelp) throw new Error('Sign-up: sign-in help is off. Set `signInHelp` to use it.')
+  return o as ResolvedSignup & { signInHelp: NonNullable<ResolvedSignup['signInHelp']> }
+}
+
+/** A typed address as it's compared: trimmed, lowercased, and cut to 320 characters. Empty when nothing usable was typed. */
+const typed = (email: unknown) => normalizeEmail(email).slice(0, 320)
+
+/** The stored key for a typed address: an HMAC keyed with the Payload secret. The address itself is never stored. */
+const keyOf = (payload: Payload, email: string) => createHmac('sha256', payload.secret).update(`signup-sign-in:${email}`).digest('hex')
+
+const iso = (time: number) => new Date(time).toISOString()
+
+const count = async (payload: Payload, slug: string, keyHash: string, kind: 'failure' | 'run', after: number) =>
+  (await payload.count({ collection: slug as CollectionSlug, where: { and: [{ keyHash: { equals: keyHash } }, { kind: { equals: kind } }, { at: { greater_than: iso(after) } }] }, overrideAccess: true })).totalDocs
+
+const runs = (payload: Payload, o: ResolvedSignup, keyHash: string, now: number) => count(payload, o.failures, keyHash, 'run', now - SIGN_IN_FAILURE_DAYS * DAY)
+
+/**
+ * Record one failed sign-in against the address that was typed, whether or not an account has it, so the record can't
+ * say which addresses have accounts. Only a keyed hash of the address, the kind and the time are stored. The plugin
+ * calls this for failed sign-ins through Payload's REST login. A site whose own form signs in through the Local API
+ * calls it after a wrong email or password. It throws if the record can't be written, so catch it where the sign-in's
+ * answer mustn't change. `help` says whether this address would now be offered help.
+ *
+ * Each time an address collects `stepUpAfter` more failures, a run is recorded. Failures at the same millisecond as a
+ * run count toward that run only.
+ */
+export async function recordSignInFailure(payload: Payload, email: unknown, now = new Date()): Promise<{ help: boolean }> {
+  const o = helpOf(payload)
+  const address = typed(email)
+  if (!address) return { help: false }
+  const keyHash = keyOf(payload, address)
+  const time = now.getTime()
+  const at = iso(time)
+  const collection = o.failures as CollectionSlug
+  await payload.create({ collection, data: { kind: 'failure', keyHash, at } as never, ...sys })
+  const kept = time - SIGN_IN_FAILURE_DAYS * DAY
+  const lastRun = (
+    (await payload.find({ collection, where: { and: [{ keyHash: { equals: keyHash } }, { kind: { equals: 'run' } }, { at: { greater_than: iso(kept) } }] }, sort: '-at', limit: 1, pagination: false, ...sys })).docs as Doc[]
+  )[0]
+  const since = lastRun ? Math.max(kept, new Date(lastRun.at as string).getTime()) : kept
+  if ((await count(payload, o.failures, keyHash, 'failure', since)) >= o.signInHelp.stepUpAfter) await payload.create({ collection, data: { kind: 'run', keyHash, at } as never, ...sys })
+  return { help: (await runs(payload, o, keyHash, time)) >= o.signInHelp.helpAfterRuns }
+}
+
+/**
+ * Whether a sign-in try for this typed address should pass the site's extra check first (a bot check, say): `yes`
+ * after `stepUpAfter` failures inside the window, from any network. It only reads. `unknown` means the record
+ * couldn't be read, or sign-in help is off: treat it as `yes`. Accounts never lock here. The check itself is the site's.
+ */
+export async function needsStepUp(payload: Payload, email: unknown, now = new Date()): Promise<StepUp> {
+  try {
+    const o = helpOf(payload)
+    const address = typed(email)
+    if (!address) return 'no'
+    const failures = await count(payload, o.failures, keyOf(payload, address), 'failure', now.getTime() - o.signInHelp.stepUpWindowMinutes * 60_000)
+    return failures >= o.signInHelp.stepUpAfter ? 'yes' : 'no'
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: sign-in failures not readable, so the step-up answer is unknown' })
+    return 'unknown'
+  }
+}
+
+/**
+ * Whether to offer help to someone signing in with this typed address: true after `helpAfterRuns` runs of failures in
+ * 7 days. Worked out from what was typed alone, so it's the same for an address with an account and one without. It
+ * only reads. If the record can't be read, the answer is false, and the log says so.
+ */
+export async function needsSignInHelp(payload: Payload, email: unknown, now = new Date()): Promise<boolean> {
+  try {
+    const o = helpOf(payload)
+    const address = typed(email)
+    return address ? (await runs(payload, o, keyOf(payload, address), now.getTime())) >= o.signInHelp.helpAfterRuns : false
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: sign-in failures not readable, so no help is offered' })
+    return false
+  }
+}
+
+export type HelpInput = { email?: unknown; message?: unknown }
+export type HelpResult = { ok: true; message: string }
+
+/**
+ * Take a help request from the sign-in page: the address typed and an optional message, for managers to handle. It is
+ * stored only when that address would be offered help. For any other address the answer is the same and nothing is
+ * stored, so the form can't be used to fill the managers' list. No account is ever looked up, so an address with an
+ * account and one without are treated alike.
+ *
+ * Limited per network address (`help`) and per typed address (`helpEmail`); a limiter that breaks refuses. With
+ * `scopeField`, the request keeps the site from `scopeFor`, and a request with no site is refused. Refusals throw a
+ * `SignupError`: `email`, `busy` (429) or `unavailable` (503).
+ */
+export async function requestSignInHelp(payload: Payload, input: HelpInput, req: Req = {}, now = new Date()): Promise<HelpResult> {
+  const o = helpOf(payload)
+  const r = await requestFor(payload, req)
+  const email = normalizeEmail(input?.email)
+  if (!validEmail(email)) throw new SignupError('email', 'Please enter a valid email address.')
+  const message = typeof input?.message === 'string' ? input.message.trim().slice(0, 1000) : ''
+  // Without a known address, every such request shares one "unknown" count.
+  if (!(await allowed(payload, 'help', o.clientAddress(r) ?? 'unknown', r)) || !(await allowed(payload, 'helpEmail', email, r)))
+    throw new SignupError('busy', 'Too many requests for help right now. Please try again in an hour.', 429)
+  const unavailable = () => new SignupError('unavailable', 'We couldn\'t take your request just now. Please try again later.', 503)
+
+  let site: ID | null = null
+  if (o.scopeField) {
+    try {
+      site = (await o.scopeFor?.(r)) ?? null
+    } catch {
+      site = null
+    }
+    if (site === null) throw unavailable()
+  }
+  let offered: boolean
+  try {
+    offered = (await runs(payload, o, keyOf(payload, typed(email)), now.getTime())) >= o.signInHelp.helpAfterRuns
+  } catch (error) {
+    // Fail closed: an answer of "thanks" here would promise help that nobody was asked for.
+    payload.logger.error({ err: safeError(error), msg: 'signup: sign-in failures not readable, so a help request was refused' })
+    throw unavailable()
+  }
+  const answer: HelpResult = { ok: true, message: HELP_RECEIVED }
+  if (!offered) return answer
+  const help = (await payload.create({
+    collection: o.help as CollectionSlug,
+    data: { email, ...(message ? { message } : {}), ...(o.scopeField ? { site: String(site) } : {}) } as never,
+    ...sys,
+    context: { signupInternal: true },
+  })) as Doc
+  await tellStaff(payload, { about: 'signInHelp', help, url: adminURL(payload, o.help, help.id as ID) }, r)
+  return answer
+}
+
+/** Delete failure records past their 7 days and help requests past their retention. Called by `pruneSignupRequests`. */
+export async function pruneSignInHelp(payload: Payload, now: Date): Promise<{ signInFailures: number; helpRequests: number }> {
+  const o = signupOf(payload)
+  if (!o.signInHelp) return { signInFailures: 0, helpRequests: 0 }
+  const older = (days: number) => ({ less_than: iso(now.getTime() - days * DAY) })
+  const failures = await payload.delete({ collection: o.failures as CollectionSlug, where: { at: older(SIGN_IN_FAILURE_DAYS) }, ...sys })
+  const help = await payload.delete({ collection: o.help as CollectionSlug, where: { createdAt: older(o.signInHelp.retentionDays) }, ...sys })
+  return { signInFailures: failures.docs.length, helpRequests: help.docs.length }
+}

@@ -52,7 +52,7 @@ export function requestsCollection(o: ResolvedSignup): CollectionConfig {
       { name: 'user', type: 'relationship', relationTo: o.users as never, admin: { readOnly: true, position: 'sidebar' } },
       { name: 'verifiedAt', type: 'date', admin: { readOnly: true, position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
       { name: 'decidedAt', type: 'date', index: true, admin: { readOnly: true, position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
-      { name: 'decidedBy', type: 'relationship', relationTo: o.users as never, admin: { readOnly: true, position: 'sidebar', description: 'Empty when it was approved automatically (open sign-up).' } },
+      { name: 'decidedBy', type: 'relationship', relationTo: o.users as never, admin: { readOnly: true, position: 'sidebar', description: 'Empty when it was approved automatically (open sign-up, or the site\'s rule for automatic approval).' } },
       // What the site's checks set for the account (a minor flag, say): applied on confirming, read by nobody.
       { name: 'userData', type: 'json', admin: internal, access: { read: nobody } },
       { name: 'tokenHash', type: 'text', index: true, admin: internal, access: { read: nobody } },
@@ -118,6 +118,80 @@ export function attemptsCollection(o: ResolvedSignup): CollectionConfig {
       { name: 'keyHash', type: 'text', required: true, index: true },
       { name: 'at', type: 'date', required: true, index: true },
     ],
+  }
+}
+
+/** Failed sign-ins by typed address, for sign-in help: a keyed hash, the kind (a failure, or a run of them) and the time. */
+export function failuresCollection(o: ResolvedSignup): CollectionConfig {
+  return {
+    slug: o.failures,
+    admin: { hidden: true },
+    access: { read: nobody, create: nobody, update: nobody, delete: nobody },
+    fields: [
+      { name: 'kind', type: 'text', required: true, index: true },
+      { name: 'keyHash', type: 'text', required: true, index: true },
+      { name: 'at', type: 'date', required: true, index: true },
+    ],
+    // Nothing but the three fields above is kept.
+    timestamps: false,
+  }
+}
+
+/**
+ * Who reads and handles sign-in help requests: a manager (`access.manage` answered exactly `true`). With `scopeField`,
+ * only the sites `signInHelp.sites` gives: exactly `'all'`, or a list of ids. Anything else is a no. The query handed
+ * to Payload is built here from those ids, never taken from the site's answer.
+ */
+export const helpAccess =
+  (o: ResolvedSignup): Access =>
+  async (args) => {
+    if (!(await isManager(o, args))) return false
+    if (!o.scopeField) return true
+    let sites: unknown
+    try {
+      sites = await o.signInHelp?.sites?.({ req: args.req })
+    } catch {
+      return false
+    }
+    if (sites === 'all') return true
+    if (!Array.isArray(sites) || !sites.length || !sites.every((s) => (typeof s === 'string' && s !== '') || typeof s === 'number')) return false
+    return { site: { in: sites.map(String) } }
+  }
+
+/** Help requests from the sign-in page. Made only by the plugin; managers read them and tick Handled, which deletes them. */
+export function helpCollection(o: ResolvedSignup): CollectionConfig {
+  const manager = helpAccess(o)
+  // What someone typed stays as typed.
+  const fixed = { access: { update: nobody }, admin: { readOnly: true } }
+  return {
+    slug: o.help,
+    labels: { singular: 'Sign-in help request', plural: 'Sign-in help' },
+    admin: {
+      group: o.adminGroup,
+      useAsTitle: 'email',
+      defaultColumns: ['email', 'message', 'createdAt'],
+      description:
+        'Someone had trouble signing in more than once in a week and asked for help. The address is what they typed, so check whether it has an account before you reply. Tick Handled and save when you\'re done, and the request is deleted. Requests are deleted after ' +
+        `${o.signInHelp?.retentionDays ?? 90} days either way.`,
+      listSearchableFields: ['email'],
+    },
+    access: { read: manager, update: manager, create: nobody, delete: manager },
+    fields: [
+      { name: 'email', label: 'Address they typed', type: 'email', required: true, index: true, ...fixed },
+      { name: 'message', type: 'textarea', maxLength: 1000, ...fixed },
+      ...(o.scopeField ? [{ name: 'site', type: 'text' as const, index: true, access: fixed.access, admin: { readOnly: true, position: 'sidebar' as const, description: 'The site it was asked on.' } }] : []),
+      { name: 'handled', type: 'checkbox', defaultValue: false, admin: { position: 'sidebar', description: 'Tick this and save to delete the request.' } },
+    ],
+    hooks: {
+      afterChange: [
+        async ({ doc, req }) => {
+          // Handled: deleted in the same save, so the typed address isn't kept longer than the help needs.
+          if (doc.handled === true && doc.id !== undefined) await req.payload.delete({ collection: o.help as never, id: doc.id, overrideAccess: true, depth: 0, req })
+          return doc
+        },
+      ],
+    },
+    timestamps: true,
   }
 }
 
