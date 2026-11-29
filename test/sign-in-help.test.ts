@@ -385,6 +385,37 @@ describe('a help request', () => {
     }
   })
 
+  it('once the site-wide cap is full, answers an address that is offered help and one that isn\'t alike: status, body and headers', async () => {
+    const o = payload.config.custom!.signup as Doc
+    o.limits.helpSite = 2
+    const post = (email: string, address: string) =>
+      handleEndpoints({
+        config: payload.config,
+        request: new Request('http://localhost/api/signup/sign-in-help', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-forwarded-for': address, 'x-site': 'site-a' },
+          body: JSON.stringify({ email, message: 'Made-up message.' }),
+        }),
+      })
+    const whole = async (res: Response) => ({ status: res.status, body: await res.text(), headers: [...res.headers.entries()].sort() })
+    try {
+      const [one, two, offered] = [fresh(), fresh(), fresh()]
+      for (const email of [one, two, offered]) await fail(email, 6)
+      expect(await help(one)).toMatchObject({ ok: true })
+      expect(await help(two)).toMatchObject({ ok: true })
+      const a = await whole(await post(offered, '203.0.113.120'))
+      const b = await whole(await post(fresh(), '203.0.113.121'))
+      expect(a.status).toBe(429)
+      expect(b).toEqual(a)
+      // The check that the cap is full counts nothing, and nothing more is stored.
+      const kinds = ((await payload.find({ collection: 'signup-attempts' as never, pagination: false, depth: 0, overrideAccess: true })).docs as Doc[]).map((d) => d.kind)
+      expect(kinds.filter((k) => k === 'helpSite')).toHaveLength(2)
+      expect(await helps()).toHaveLength(2)
+    } finally {
+      o.limits.helpSite = 20
+    }
+  })
+
   it('refuses a request that would be stored when the site-wide limiter can\'t decide (fail closed)', async () => {
     const email = fresh()
     await fail(email, 6)
@@ -392,10 +423,29 @@ describe('a help request', () => {
     o.rateLimit = (kind: string) => (kind === 'helpSite' ? Promise.reject(new Error('made-up outage')) : true)
     try {
       await expect(help(email)).rejects.toMatchObject({ code: 'busy', status: 429 })
+      await expect(help(fresh())).rejects.toMatchObject({ code: 'busy', status: 429 })
     } finally {
       delete o.rateLimit
     }
     expect(await helps()).toEqual([])
+  })
+
+  it('asks a site\'s own limiter whether the site-wide cap is full without counting, and counts only a request it stores', async () => {
+    const o = payload.config.custom!.signup as Doc
+    const asked: [string, boolean][] = []
+    o.rateLimit = (kind: string, _key: string, _req: unknown, how: { count: boolean }) => {
+      if (kind === 'helpSite') asked.push([kind, how.count])
+      return true
+    }
+    try {
+      const offered = fresh()
+      await fail(offered, 6)
+      await help(fresh())
+      await help(offered)
+    } finally {
+      delete o.rateLimit
+    }
+    expect(asked).toEqual([['helpSite', false], ['helpSite', false], ['helpSite', true]])
   })
 
   it('caps staff notices for the whole site (staffNotice); requests past it are still stored', async () => {

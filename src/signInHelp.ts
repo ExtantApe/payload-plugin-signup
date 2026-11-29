@@ -107,8 +107,9 @@ export type HelpResult = { ok: true; message: string }
  * account and one without are treated alike.
  *
  * Limited per network address (`help`, only with a `clientAddress`), per typed address (`helpEmail`) and site-wide
- * (`helpSite`), which counts only requests that pass the others and would be stored; a limiter that breaks refuses. Answered after `answerAfterMs`, whatever happened, and the staff
- * notice goes after the answer (give `waitUntil` on a serverless host). With
+ * (`helpSite`). The site-wide cap is shared by the whole site. Once it is full, every request is refused the same way,
+ * whatever address was typed. It counts only requests that are stored. A limiter that breaks refuses. Answered after
+ * `answerAfterMs`, whatever happened, and the staff notice goes after the answer (give `waitUntil` on a serverless host). With
  * `scopeField`, the request keeps the site from `scopeFor`, and a request with no site is refused. Refusals throw a
  * `SignupError`: `email`, `busy` (429) or `unavailable` (503).
  */
@@ -118,11 +119,13 @@ export async function requestSignInHelp(payload: Payload, input: HelpInput, req:
   const email = normalizeEmail(input?.email)
   if (!validEmail(email)) throw new SignupError('email', 'Please enter a valid email address.')
   const message = typeof input?.message === 'string' ? input.message.trim().slice(0, 1000) : ''
-  // Per network address (only when the host says how to read one), then per typed address. The site-wide count
-  // (`helpSite`) comes last, and only for a request that would be stored.
+  // Per network address (only when the host says how to read one), then per typed address, then whether the
+  // site-wide cap (`helpSite`) is already full. That last step counts nothing, and it comes before anything depends on
+  // the typed address, so a full cap gives every address the same answer. Only a request that will be stored counts.
   const address = o.clientAddress(r)
   const busy = () => new SignupError('busy', 'Too many requests for help right now. Please try again in an hour.', 429)
   if ((address !== null && !(await allowed(payload, 'help', address, r))) || !(await allowed(payload, 'helpEmail', email, r))) throw busy()
+  if (!(await allowed(payload, 'helpSite', 'all', r, { count: false }))) throw busy()
   const unavailable = () => new SignupError('unavailable', 'We couldn\'t take your request just now. Please try again later.', 503)
 
   let site: ID | null = null

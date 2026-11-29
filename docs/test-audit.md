@@ -2,6 +2,19 @@
 
 Newest first.
 
+## 2026-11-29: a full site-wide help cap
+
+Suite: 243 tests before, 245 after (`npx vitest run`). Made-up typed addresses at example.com.
+
+| Promise | Tests |
+| --- | --- |
+| Once the site-wide cap is full, an address that is offered help and one that isn't get the same status, body and headers over HTTP, and the check that the cap is full counts nothing and stores nothing | `test/sign-in-help.test.ts`, `once the site-wide cap is full, answers an address that is offered help and one that isn't alike…` |
+| A site's own limiter is asked about `helpSite` with `count: false` for every request, and with `count: true` only for a request that is stored | `asks a site's own limiter whether the site-wide cap is full without counting…` |
+| A site-wide limiter that can't decide refuses every address | `refuses a request that would be stored when the site-wide limiter can't decide (fail closed)` |
+
+- **Mutation check.** Without the read-only check before the offered check, the first test fails (202 against 429). Counting at that check fails both of the first two tests.
+- **Skipped.** Several server instances reading the cap at once.
+
 ## 2026-11-29: what the site-wide help cap counts
 
 Suite: 241 tests before, 243 after (`npx vitest run`). Made-up typed addresses at example.com.
