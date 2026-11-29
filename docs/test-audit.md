@@ -54,7 +54,7 @@ Suite: 178 tests before, 228 after (`npx vitest run`). Made-up applicants and ty
 - **Mutation checks.** 16 mutations, each a Python string replace on one file, restored byte for byte (checked by SHA-256). 15 failed the suite on the first run. The one that survived was approval tried inside a caller's transaction: the request isn't committed yet there, so the approval found nothing to approve and the result looked the same. Its test now also checks what staff are told, and the mutation fails it. The 16: a falsy-only check on the rule's answer; the flag check removed; any mode; the confirming user kept as reviewer; an active account accepted; approval tried inside a caller's transaction; any signed-in user as manager; loose `'all'`; unchecked site ids; typed fields editable; Handled not deleting; every address stored; the typed-address limit removed; a request with no site stored; every REST error recorded; the address stored unhashed.
 - **Skipped.** GraphQL sign-in, which Payload gives no collection error hook. Timing differences between a stored help request and one that isn't: both depend only on what was typed, never on an account. Two failures in the same millisecond, which can count toward one run only. Payload's own account lock, which is the site's setting.
 
-## 2026-11-27: the 0.3.0 changes
+## 2026-11-27: the 0.3.0 changes (K891)
 
 Suite: 61 tests before, 178 after (`npx vitest run`).
 

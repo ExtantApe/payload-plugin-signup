@@ -50,7 +50,7 @@ Dated decisions for this repo, newest last.
 - 2026-11-13: moved to the ExtantApe GitHub organization and the `@extantape` npm scope at the same version. EXTANT APE owns its reusable tools and licenses them to the platform. The earlier package name is deprecated with a pointer here, and GitHub redirects the old repository address.
 - 2026-11-16 (task K3): the JSON read is `GET /signup/details?token=`, a thin wrapper over `readSignupRequest`, so the page, the function and the endpoint can't differ. It reuses the 0.1.1 refusal (`badLink` for unknown, used and expired) and the `verify` rate limit. The token is looked up by keyed hash, as confirming does. No new option: `confirmShows` still decides what is shown.
 
-## 2026-11-27: answer time, logs and the built-in limiter
+## 2026-11-27 (task K891): answer time, logs and the built-in limiter
 
 - A request that reaches the per-email step is answered after `answerAfterMs` (default 2000, 500 to 10000). The clock starts after the site's checks.
 - Saving finishes before the answer, so a request that couldn't be saved is never answered as taken. If saving outlasts the time, the answer waits. The email is never awaited.
