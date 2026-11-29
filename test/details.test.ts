@@ -4,6 +4,7 @@ import { buildConfig, createLocalReq, getPayload, ValidationError, type Config, 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { signupPlugin, submitSignup } from '../src/index.js'
+import { addressFromProxyHeaders } from '../src/index.js'
 import { signupEndpoints } from '../src/endpoints.js'
 
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -43,6 +44,9 @@ async function site(key: string, transactions: boolean, extra: Extra = {}) {
       plugins: [
         signupPlugin({
           answerAfterMs: 500,
+          allowWithoutTransactions: !transactions,
+          // Every request in these tests counts per address, so the order of the limits can be checked.
+          clientAddress: (r) => addressFromProxyHeaders(r) ?? '192.0.2.1',
           forceMode: 'approval',
           access: { manage: () => false },
           rateLimit: (kind, k) => {
@@ -320,7 +324,7 @@ describe('nothing on a request can be unique', () => {
         collections: [{ slug: 'users', auth: true, fields: [] }],
         admin: { user: 'users' },
         blocks: blocks as never,
-        plugins: [signupPlugin({ access: { manage: () => false }, fields: [kids('tree', 'node') as Field] })],
+        plugins: [signupPlugin({ access: { manage: () => false }, allowWithoutTransactions: true, fields: [kids('tree', 'node') as Field] })],
       })
       const requests = config.collections.find((c) => c.slug === 'signup-requests')!
       const named = Object.fromEntries((config.blocks ?? []).map((b) => [b.slug, b]))

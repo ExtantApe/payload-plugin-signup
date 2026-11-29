@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { withOwnResponseHeaders } from '../src/util.js'
 import { pruneSignupRequests, readSignupRequest, RECEIVED, signupPlugin, submitSignup, verifySignup, type CheckResult, type LimitKind } from '../src/index.js'
+import { addressFromProxyHeaders } from '../src/index.js'
 
 // Made-up people at example.com, on a throwaway in-memory database.
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -78,6 +79,7 @@ beforeAll(async () => {
       admin: { user: 'users' },
       plugins: [
         signupPlugin({
+          clientAddress: addressFromProxyHeaders,
           answerAfterMs: 500,
           fields: [
             { name: 'name', type: 'text', required: true },
@@ -462,14 +464,21 @@ describe('rate limits', () => {
     await expect(ask(fresh())).rejects.toMatchObject({ code: 'busy' })
   })
 
-  it('counts a request with no known address under "unknown" instead of skipping the limit', async () => {
+  it('with no known address, skips the per-address limit and keeps the site-wide one, so no shared count can shut the form', async () => {
     const seen: string[] = []
     limiter = (kind, key) => {
-      if (kind === 'address') seen.push(key)
+      seen.push(`${kind}:${key}`)
       return true
     }
-    await submitSignup(payload, { email: fresh(), details: { name: 'Made Up', country: 'US' } }, { headers: new Headers() } as Partial<PayloadRequest>)
-    expect(seen).toEqual(['unknown'])
+    const o = payload.config.custom!.signup as Doc
+    const was = o.clientAddress
+    o.clientAddress = () => null
+    try {
+      await submitSignup(payload, { email: fresh(), details: { name: 'Made Up', country: 'US' } }, { headers: new Headers({ 'x-forwarded-for': '203.0.113.200' }) } as Partial<PayloadRequest>)
+    } finally {
+      o.clientAddress = was
+    }
+    expect(seen.filter((k) => !k.startsWith('email:'))).toEqual(['site:all'])
   })
 })
 

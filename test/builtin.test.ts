@@ -4,6 +4,7 @@ import { buildConfig, getPayload, handleEndpoints, type Payload, type PayloadReq
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { RECEIVED, signupPlugin, submitSignup } from '../src/index.js'
+import { addressFromProxyHeaders } from '../src/index.js'
 import type { ResolvedSignup } from '../src/types.js'
 import { hashKey } from '../src/util.js'
 
@@ -28,7 +29,7 @@ beforeAll(async () => {
       email: (() => ({ name: 'test', defaultFromAddress: 'noreply@example.com', defaultFromName: 'Test', sendEmail: async (m: { to: string; text: string }) => void mail.push(m) })) as never,
       collections: [{ slug: 'users', auth: true, access: { create: () => true }, fields: [{ name: 'name', type: 'text' }] }],
       admin: { user: 'users' },
-      plugins: [signupPlugin({ answerAfterMs: 500, fields: [{ name: 'name', type: 'text' }], limits: { address: 2, email: 1 }, forceMode: 'approval', access: { manage: () => false } })],
+      plugins: [signupPlugin({ answerAfterMs: 500, clientAddress: addressFromProxyHeaders, fields: [{ name: 'name', type: 'text' }], limits: { address: 2, email: 1 }, forceMode: 'approval', access: { manage: () => false } })],
     }),
   })
   const models = (payload.db as unknown as { collections: Record<string, { createCollection: () => Promise<unknown>; ensureIndexes: () => Promise<unknown> }> }).collections
@@ -130,7 +131,7 @@ describe('the built-in rate limiter with tries made at the same moment', () => {
   })
 })
 
-describe('the default client address (2026-11-11)', () => {
+describe('addressFromProxyHeaders, given as clientAddress', () => {
   const post = (email: string, headers: Record<string, string>) =>
     handleEndpoints({
       config: payload.config,

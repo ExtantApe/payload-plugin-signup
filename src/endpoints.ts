@@ -1,6 +1,7 @@
 import type { Endpoint, PayloadRequest } from 'payload'
 
 import { currentMode, readSignupRequest, type RequestDetail, submitSignup, verifySignup } from './flow.js'
+import { requestSignInHelp } from './signInHelp.js'
 import { safeError, SignupError } from './util.js'
 
 /** A JSON answer. `setCookies` are the cookies the site's checks asked for, set on this response. */
@@ -144,6 +145,22 @@ export const signupEndpoints: Endpoint[] = [
           return page('Confirm your email', `<p role="alert" class="error">${escape(message)}</p>${confirmForm(req, String(b.token ?? ''), shown)}`, 400)
         }
         return page('That didn\'t work', `<p>${escape(message)}</p>`, error instanceof SignupError ? error.status : 500, error instanceof SignupError ? error.setCookies : [])
+      }
+    },
+  },
+]
+
+/** Added only with `signInHelp`. The answer is the same whether or not the request was stored. */
+export const signInHelpEndpoints: Endpoint[] = [
+  {
+    path: '/signup/sign-in-help',
+    method: 'post',
+    handler: async (req) => {
+      try {
+        const b = await body(req)
+        return json(await requestSignInHelp(req.payload, { email: b.email, message: b.message }, req), 202)
+      } catch (error) {
+        return failure(error, req)
       }
     },
   },

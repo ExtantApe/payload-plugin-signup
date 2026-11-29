@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto'
 
 import { beforeChangeTraverseFields, beforeValidateTraverseFields, deepCopyObjectSimple, ValidationError, type CollectionSlug, type Payload, type PayloadRequest, type Where } from 'payload'
 
-import type { ID, LimitKind, Req, SignupMode } from './types.js'
+import { pruneSignInHelp } from './signInHelp.js'
+import type { ID, LimitKind, Req, SignupMode, StaffNotice, StaffReason } from './types.js'
 import { MODES } from './types.js'
-import { asReq, cookiesOf, withOwnResponseHeaders, hashKey, hashToken, idOf, newToken, normalizeEmail, isWriteConflict, refuseUnique, requestFor, retryWriteConflict, safeError, signupOf, SignupError, transaction, validEmail, waitUntilTime } from './util.js'
+import { adminURL, asReq, cookiesOf, withOwnResponseHeaders, hashKey, hashToken, idOf, newToken, normalizeEmail, isWriteConflict, refuseUnique, requestFor, retryWriteConflict, safeError, signupOf, SignupError, transaction, validEmail, waitUntilTime } from './util.js'
 
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const sys = { overrideAccess: true, depth: 0 } as const
@@ -41,7 +42,7 @@ export async function currentMode(payload: Payload): Promise<{ mode: SignupMode;
 // Rate limits
 
 /** True to allow. The site's limiter if it gave one, else the built-in one. Any error refuses. */
-async function allowed(payload: Payload, kind: LimitKind, key: string, req: Req): Promise<boolean> {
+export async function allowed(payload: Payload, kind: LimitKind, key: string, req: Req): Promise<boolean> {
   const o = signupOf(payload)
   try {
     if (o.rateLimit) return (await o.rateLimit(kind, key, req)) === true
@@ -82,6 +83,28 @@ async function send(payload: Payload, to: string, build: () => Promise<{ subject
     await payload.sendEmail({ to, subject: mail.subject, html: mail.html, text: mail.text })
   } catch (error) {
     payload.logger.error({ err: safeError(error), msg: 'signup: an email was not sent' })
+  }
+}
+
+/**
+ * Tell staff that something is left for them, the way the site chose with `notifyStaff`: its own function, or the
+ * `staffNotice` email to its list. Without `notifyStaff`, nothing. A notice that fails, or is past the site-wide
+ * `staffNotice` limit, is logged and changes nothing. It never throws.
+ */
+export async function tellStaff(payload: Payload, notice: StaffNotice, req: PayloadRequest): Promise<void> {
+  const o = signupOf(payload)
+  if (!o.notifyStaff) return
+  try {
+    // A site-wide cap, so a burst of requests can't flood the staff inbox. What's past it is still in the admin.
+    if (!(await allowed(payload, 'staffNotice', 'all', req))) {
+      payload.logger.warn({ msg: 'signup: the hourly limit on staff notices was reached, so this one was not sent. The admin list still has it.' })
+      return
+    }
+    if (typeof o.notifyStaff === 'function') return void (await o.notifyStaff({ ...notice, req, payload }))
+    const mail = await o.emails.staffNotice({ ...notice, req, payload })
+    for (const to of o.notifyStaff) await payload.sendEmail({ to, subject: mail.subject, html: mail.html, text: mail.text })
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: staff were not told about something left for them' })
   }
 }
 
@@ -222,8 +245,9 @@ export async function submitSignup(payload: Payload, input: SignupInput, req: Re
     }
     if (!human) throw new SignupError('human', 'Please confirm you\'re a person, then try again.')
   }
-  // Without a known address, every such request shares one "unknown" count rather than skipping the limit.
-  if (!(await allowed(payload, 'site', 'all', r)) || !(await allowed(payload, 'address', address ?? 'unknown', r)))
+  // Without a known address the per-address limit is skipped and the site-wide one stands, so no visitor can use up
+  // a count that everyone else shares.
+  if (!(await allowed(payload, 'site', 'all', r)) || (address !== null && !(await allowed(payload, 'address', address, r))))
     throw new SignupError('busy', 'Too many sign-up requests right now. Please try again in an hour.', 429)
   // Again here, because a site can start without running `onInit`, and an index can be added to the database while it
   // runs. It comes after the human check and the limits, so a request they turn away never reads the indexes, and
@@ -330,7 +354,7 @@ export async function submitSignup(payload: Payload, input: SignupInput, req: Re
  * is never answered as taken, but never for the email. `waitUntil` is given the rest of the work for every request,
  * whatever it is, so a serverless host keeps running until it's done.
  */
-async function answerOnTime(payload: Payload, answerAt: number, stored: Promise<unknown>, mailed: Promise<unknown>) {
+export async function answerOnTime(payload: Payload, answerAt: number, stored: Promise<unknown>, mailed: Promise<unknown>) {
   const o = signupOf(payload)
   let finished = false
   const work = mailed
@@ -401,7 +425,8 @@ export async function readSignupRequest(
 ): Promise<{ email: string; details: RequestDetail[] }> {
   const o = signupOf(payload)
   const r = await requestFor(payload, req)
-  if (countAttempt && !(await allowed(payload, 'verify', o.clientAddress(r) ?? 'unknown', r))) throw new SignupError('busy', 'Too many tries. Please try again in an hour.', 429)
+  const address = o.clientAddress(r)
+  if (countAttempt && address !== null && !(await allowed(payload, 'verify', address, r))) throw new SignupError('busy', 'Too many tries. Please try again in an hour.', 429)
   const bad = new SignupError('badLink', 'This link has expired or was already used. You can ask again from the sign-up page.')
   const token = input?.token
   if (typeof token !== 'string' || token.length < 20 || token.length > 200) throw bad
@@ -437,19 +462,24 @@ async function linkScope(o: ReturnType<typeof signupOf>, r: Req): Promise<Where[
 }
 
 export type VerifyInput = { token?: unknown; password?: unknown }
-/** What a confirm answers. `setCookies` is there only when a confirm check asked for cookies. */
+/** What a confirm answers: `active` in open mode or when approved automatically. `setCookies` is there only when a confirm check asked for cookies. */
 export type VerifyResult = { status: 'pending' | 'active'; setCookies?: string[] }
 
 /**
  * Confirm the email from the link, choosing the account's password: only the person with the inbox can do this,
  * so the account belongs to the address's owner. The account is made now: waiting for approval, or (open mode)
  * active at once. If sign-up was shut since they asked, the request still waits for staff.
+ *
+ * In approval mode with `autoApprove`, a confirmed request is then put to the site's rule (`approveIfClear`). Staff
+ * are told (`notifyStaff`) only about a request that is left waiting.
  */
 export async function verifySignup(payload: Payload, input: VerifyInput, req: Req = {}): Promise<VerifyResult> {
   const o = signupOf(payload)
   const r = await requestFor(payload, req)
   const address = o.clientAddress(r)
-  if (!(await allowed(payload, 'verify', address ?? 'unknown', r))) throw new SignupError('busy', 'Too many tries. Please try again in an hour.', 429)
+  // Without a known address the limit is skipped: a link can't be guessed, and a shared count would let one visitor
+  // stop everyone confirming.
+  if (address !== null && !(await allowed(payload, 'verify', address, r))) throw new SignupError('busy', 'Too many tries. Please try again in an hour.', 429)
   const bad = new SignupError('badLink', 'This link has expired or was already used. You can ask again from the sign-up page.')
   const token = input?.token
   if (typeof token !== 'string' || token.length < 20 || token.length > 200) throw bad
@@ -521,10 +551,54 @@ export async function verifySignup(payload: Payload, input: VerifyInput, req: Re
   if (result.status === 'refused') throw withCookies(new SignupError('refused', result.message))
   const name = typeof result.request.details?.name === 'string' ? result.request.details.name : undefined
   const email = result.request.email as string
-  if (result.status === 'pending') await send(payload, email, () => o.emails.pending({ email, name, req: r, payload }))
+  let status = result.status
+  if (status === 'pending') {
+    // Inside a caller's transaction nothing is committed yet, and a failed approval would roll the caller's work
+    // back, so the request waits for staff.
+    const left = r.transactionID ? 'waiting' : await approveIfClear(payload, result.request.id as ID, mode, r)
+    if (left === null) status = 'active'
+    else {
+      await send(payload, email, () => o.emails.pending({ email, name, req: r, payload }))
+      if (o.notifyStaff) {
+        // The request as it is now, without the link's hash or what checks set for the account.
+        const now = (await payload.findByID({ collection: o.requests as CollectionSlug, id: result.request.id as ID, ...sys, disableErrors: true, req: asReq(payload, r) }).catch(() => null)) as Doc | null
+        const { tokenHash: _hash, userData: _data, ...request } = now ?? { id: result.request.id }
+        await tellStaff(payload, { about: 'request', reason: left, request, url: adminURL(payload, o.requests, result.request.id as ID) }, r)
+      }
+    }
+  }
   // Approved (open mode): `decide` queued the email; it goes now that the transaction has committed.
   else if (queued) await flushAfterCommit(queued)
-  return { status: result.status, ...(setCookies.length ? { setCookies: [...setCookies] } : {}) }
+  return { status, ...(setCookies.length ? { setCookies: [...setCookies] } : {}) }
+}
+
+/**
+ * Automatic approval, after a confirm has committed. Null means approved. Otherwise the request is still waiting, and
+ * the answer says why, for the staff notice. It fails closed: only approval mode, a waiting request no check flagged,
+ * an account that is there and waiting, and an answer of exactly `true` from the site's `autoApprove` approve. The
+ * approval is the save staff make, changing Status to Approved, so `decide`, `onApprove`, the approved email and the
+ * site's own hooks on the collection all run as they do for a person. It carries no user, so "Decided by" stays empty.
+ * If that save fails (`onApprove` refused, or staff decided in the same moment), nothing changes.
+ */
+async function approveIfClear(payload: Payload, id: ID, mode: SignupMode, r: PayloadRequest): Promise<StaffReason | null> {
+  const o = signupOf(payload)
+  if (!o.autoApprove || mode !== 'approval') return 'waiting'
+  try {
+    const request = (await payload.findByID({ collection: o.requests as CollectionSlug, id, ...sys, disableErrors: true })) as Doc | null
+    if (!request || request.status !== 'pending') return 'failed'
+    if (request.flag) return 'flagged'
+    const userID = idOf(request.user)
+    const user = userID === null ? null : ((await payload.findByID({ collection: o.users as CollectionSlug, id: userID, ...sys, disableErrors: true })) as Doc | null)
+    if (!user || user.signupStatus !== 'pending') return 'failed'
+    const { tokenHash: _hash, userData: _data, ...shown } = request
+    if ((await o.autoApprove({ request: shown, user, req: r, payload })) !== true) return 'notApproved'
+    // A request of its own with no user: the confirming visitor never becomes the reviewer, signed in or not.
+    await payload.update({ collection: o.requests as CollectionSlug, id, data: { status: 'approved' } as never, ...sys, req: { headers: r.headers, user: null } })
+    return null
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: a request was not approved automatically, so it waits for staff' })
+    return 'failed'
+  }
 }
 
 /**
@@ -549,9 +623,13 @@ async function linkUsed(payload: Payload, token: string): Promise<boolean> {
 // Decide
 
 /**
- * Approve or decline a waiting request, inside the caller's transaction: approving activates the account and runs
- * the site's `onApprove`; declining deletes the account (it never signed in). Returns the request's new data. The
+ * Approve or decline a waiting request, inside the caller's transaction: approving runs the site's `onApprove` and then
+ * activates the account; declining deletes the account (it never signed in). Returns the request's new data. The
  * email goes after the transaction commits; a failed email is logged and doesn't undo the decision.
+ *
+ * `onApprove` runs while the account still can't sign in, so a refusal leaves it waiting. Without a transaction (a
+ * host that set `allowWithoutTransactions`), the account is activated only once the request is saved as approved, by
+ * the requests collection's afterChange, and if that fails the account and the request are both set back to waiting.
  */
 export async function decide(payload: Payload, request: Doc, to: 'approved' | 'declined', req: Req): Promise<Doc> {
   const o = signupOf(payload)
@@ -561,8 +639,14 @@ export async function decide(payload: Payload, request: Doc, to: 'approved' | 'd
   const name = typeof request.details?.name === 'string' ? request.details.name : undefined
   if (to === 'approved') {
     if (userID === null) throw new SignupError('noAccount', 'This request has no account to approve.')
-    const user = (await payload.update({ collection: o.users as CollectionSlug, id: userID, data: { signupStatus: 'active' } as never, ...sys, req: r })) as Doc
-    await o.onApprove?.({ user, request, req: r, payload })
+    const user = (await payload.findByID({ collection: o.users as CollectionSlug, id: userID, ...sys, disableErrors: true, req: r })) as Doc | null
+    if (!user) throw new SignupError('noAccount', 'This request has no account to approve.')
+    // Every check before the account can sign in: a refusal here leaves it waiting, with or without a transaction.
+    await o.onApprove?.({ user: { ...user, signupStatus: 'active' }, request, req: r, payload })
+    const activate = () => payload.update({ collection: o.users as CollectionSlug, id: userID, data: { signupStatus: 'active' } as never, ...sys, req: r })
+    // Payload leaves a promise of nothing on `req.transactionID` when the database has no transactions, so await it.
+    if (await req.transactionID) await activate()
+    else after(req, () => activateOrUndo(payload, request.id as ID, userID, activate))
     after(req, () => send(payload, request.email, () => o.emails.approved({ email: request.email, name, signInURL: urls(payload).signIn, req: r, payload })))
   } else {
     if (userID !== null) await payload.delete({ collection: o.users as CollectionSlug, id: userID, ...sys, req: r })
@@ -570,6 +654,25 @@ export async function decide(payload: Payload, request: Doc, to: 'approved' | 'd
     after(req, () => send(payload, request.email, () => o.emails.declined({ email: request.email, name, note, req: r, payload })))
   }
   return { ...request, status: to, decidedAt: new Date().toISOString(), decidedBy: by, user: to === 'declined' ? null : userID, tokenHash: null, tokenExpires: null }
+}
+
+/**
+ * Without a transaction: activate the account now that the request is saved as approved. If that fails, set the
+ * account and the request back to waiting, so staff can decide again, then throw. A step that can't be undone is logged.
+ */
+async function activateOrUndo(payload: Payload, requestID: ID, userID: ID, activate: () => Promise<unknown>) {
+  const o = signupOf(payload)
+  try {
+    await activate()
+  } catch (error) {
+    await payload
+      .update({ collection: o.users as CollectionSlug, id: userID, data: { signupStatus: 'pending' } as never, ...sys, context: internal })
+      .catch((e: unknown) => payload.logger.error({ err: safeError(e), msg: 'signup: an account whose approval failed was not set back to waiting' }))
+    await payload
+      .update({ collection: o.requests as CollectionSlug, id: requestID, data: { status: 'pending', decidedAt: null, decidedBy: null } as never, ...sys, context: internal })
+      .catch((e: unknown) => payload.logger.error({ err: safeError(e), msg: 'signup: a request whose approval failed was not set back to waiting' }))
+    throw error
+  }
 }
 
 /**
@@ -596,9 +699,10 @@ export async function flushAfterCommit(req: Req) {
 /**
  * Delete what's past its time: requests decided, abandoned or never confirmed more than `retentionDays` ago, and
  * rate-limit counts older than a day. Waiting requests are kept until
- * someone decides them. Run it daily, from the site's scheduled job.
+ * someone decides them. With sign-in help on, also failure records older than 7 days and help requests past their
+ * own retention. Run it daily, from the site's scheduled job.
  */
-export async function pruneSignupRequests(payload: Payload, now = new Date()): Promise<{ requests: number; attempts: number }> {
+export async function pruneSignupRequests(payload: Payload, now = new Date()): Promise<{ requests: number; attempts: number; signInFailures: number; helpRequests: number }> {
   const o = signupOf(payload)
   const cutoff = new Date(now.getTime() - o.retentionDays * DAY).toISOString()
   const where: Where = {
@@ -611,5 +715,5 @@ export async function pruneSignupRequests(payload: Payload, now = new Date()): P
   // Unconfirmed requests have no account (one is made only on confirming); declined ones lost theirs at the decision.
   for (const request of old) await payload.delete({ collection: o.requests as CollectionSlug, id: request.id as ID, ...sys })
   const attempts = await payload.delete({ collection: o.attempts as CollectionSlug, where: { at: { less_than: new Date(now.getTime() - DAY).toISOString() } }, ...sys })
-  return { requests: old.length, attempts: attempts.docs.length }
+  return { requests: old.length, attempts: attempts.docs.length, ...(await pruneSignInHelp(payload, now)) }
 }
