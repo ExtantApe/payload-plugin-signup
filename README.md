@@ -154,7 +154,7 @@ const { help } = await recordSignInFailure(payload, email)
 | `signInHelp.helpAfterRuns` | Runs of failures in 7 days before help is offered. A run is `stepUpAfter` more failures | 2 |
 | `signInHelp.retentionDays` | Days a help request is kept if nobody ticks Handled | 90 |
 | `signInHelp.sites` | Required with `scopeField`. `({ req }) => 'all'` or a list of site ids: the sites whose help requests this manager sees | None |
-| `limits.help`, `limits.helpEmail`, `limits.helpSite` | Help requests an hour per network address (only with `clientAddress`), per typed address, and for the whole site | 5, 3 and 20 |
+| `limits.help`, `limits.helpEmail`, `limits.helpSite` | Help requests an hour per network address (only with `clientAddress`), per typed address, and for the whole site. The site-wide count includes only requests that pass the other two and would be stored | 5, 3 and 20 |
 | `slugs.signInFailures`, `slugs.signInHelp` | The two collections' slugs | `sign-in-failures`, `sign-in-help` |
 
 | Function | Answer |

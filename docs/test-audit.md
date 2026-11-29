@@ -2,6 +2,18 @@
 
 Newest first.
 
+## 2026-11-29: what the site-wide help cap counts
+
+Suite: 241 tests before, 243 after (`npx vitest run`). Made-up typed addresses at example.com.
+
+| Promise | Tests |
+| --- | --- |
+| Requests refused by the per-address limit, the per-email limit or the offered check don't use up the site-wide cap; stored requests still reach it, and the next is refused and not stored | `test/sign-in-help.test.ts`, `counts toward the site-wide cap (helpSite) only requests that would be stored`, `limits requests for the whole site…`, `with no known client address…` |
+| A site-wide limiter that can't decide refuses a request that would be stored | `refuses a request that would be stored when the site-wide limiter can't decide (fail closed)` |
+
+- **Mutation check.** The old order (site-wide count first) fails the first and third tests above.
+- **Skipped.** Several server instances counting at once.
+
 ## 2026-11-29: transactions, approval order and limits
 
 Suite: 228 tests before, 241 after (`npx vitest run`). Made-up people at example.com.

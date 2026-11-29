@@ -337,8 +337,10 @@ describe('a help request', () => {
     const o = payload.config.custom!.signup as Doc
     o.limits.helpSite = 3
     try {
-      for (let i = 0; i < 3; i++) expect(await help(fresh(), 'site-a', undefined, `203.0.113.${70 + i}`)).toMatchObject({ ok: true })
-      await expect(help(fresh(), 'site-a', undefined, '203.0.113.79')).rejects.toMatchObject({ code: 'busy', status: 429 })
+      const offered = [fresh(), fresh(), fresh(), fresh()]
+      for (const email of offered) await fail(email, 6)
+      for (let i = 0; i < 3; i++) expect(await help(offered[i]!, 'site-a', undefined, `203.0.113.${70 + i}`)).toMatchObject({ ok: true })
+      await expect(help(offered[3]!, 'site-a', undefined, '203.0.113.79')).rejects.toMatchObject({ code: 'busy', status: 429 })
     } finally {
       o.limits.helpSite = 20
     }
@@ -355,7 +357,45 @@ describe('a help request', () => {
     }
     const kinds = ((await payload.find({ collection: 'signup-attempts' as never, pagination: false, depth: 0, overrideAccess: true })).docs as Doc[]).map((d) => d.kind)
     expect(kinds).not.toContain('help')
-    expect(kinds.filter((k) => k === 'helpSite')).toHaveLength(7)
+    // None of these addresses would be offered help, so none is counted against the site-wide cap.
+    expect(kinds.filter((k) => k === 'helpSite')).toHaveLength(0)
+  })
+
+  it('counts toward the site-wide cap (helpSite) only requests that would be stored', async () => {
+    const o = payload.config.custom!.signup as Doc
+    o.limits.helpSite = 2
+    try {
+      // Refused by the per-address limit, the per-email limit or the offered check: none of these use up the cap.
+      for (let i = 0; i < 5; i++) await help(fresh(), 'site-a', undefined, '203.0.113.90')
+      await expect(help(fresh(), 'site-a', undefined, '203.0.113.90')).rejects.toMatchObject({ code: 'busy', status: 429 })
+      const repeat = fresh()
+      for (let i = 0; i < 3; i++) await help(repeat)
+      await expect(help(repeat)).rejects.toMatchObject({ code: 'busy', status: 429 })
+      const kinds = ((await payload.find({ collection: 'signup-attempts' as never, pagination: false, depth: 0, overrideAccess: true })).docs as Doc[]).map((d) => d.kind)
+      expect(kinds.filter((k) => k === 'helpSite')).toHaveLength(0)
+      // Stored requests still reach the cap, and the next one is refused and not stored.
+      const [one, two, three] = [fresh(), fresh(), fresh()]
+      for (const email of [one, two, three]) await fail(email, 6)
+      expect(await help(one)).toMatchObject({ ok: true })
+      expect(await help(two)).toMatchObject({ ok: true })
+      await expect(help(three)).rejects.toMatchObject({ code: 'busy', status: 429 })
+      expect((await helps()).map((h) => h.email).sort()).toEqual([one, two].sort())
+    } finally {
+      o.limits.helpSite = 20
+    }
+  })
+
+  it('refuses a request that would be stored when the site-wide limiter can\'t decide (fail closed)', async () => {
+    const email = fresh()
+    await fail(email, 6)
+    const o = payload.config.custom!.signup as Doc
+    o.rateLimit = (kind: string) => (kind === 'helpSite' ? Promise.reject(new Error('made-up outage')) : true)
+    try {
+      await expect(help(email)).rejects.toMatchObject({ code: 'busy', status: 429 })
+    } finally {
+      delete o.rateLimit
+    }
+    expect(await helps()).toEqual([])
   })
 
   it('caps staff notices for the whole site (staffNotice); requests past it are still stored', async () => {
