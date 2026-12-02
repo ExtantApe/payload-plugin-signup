@@ -4,7 +4,7 @@ import type { CollectionSlug, Payload } from 'payload'
 
 import { allowed, answerOnTime, tellStaff } from './flow.js'
 import type { ID, Req, ResolvedSignup, StepUp } from './types.js'
-import { adminURL, normalizeEmail, requestFor, safeError, signupOf, SignupError, validEmail } from './util.js'
+import { adminURL, localeOf, normalizeEmail, requestFor, safeError, signupOf, SignupError, validEmail } from './util.js'
 
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const sys = { overrideAccess: true, depth: 0 } as const
@@ -97,7 +97,29 @@ export async function needsSignInHelp(payload: Payload, email: unknown, now = ne
   }
 }
 
-export type HelpInput = { email?: unknown; message?: unknown }
+/**
+ * How many failed sign-ins were recorded for this typed address since `sinceMs` (a time in milliseconds), for a site
+ * that wants to say more than "check your password" to someone who has failed often. Counted from what was typed
+ * alone, so an address with an account and one without answer alike. It only reads, takes no rate limit, and is for
+ * the site's own server code: the plugin's endpoints never call it, so no visitor can ask it about an address.
+ * `sinceMs` is clamped to the 7 days the records are kept. It throws a plain `Error` when sign-in help is off or
+ * `sinceMs` isn't a time that has passed. It answers `null` if the record can't be read, and the log says so.
+ */
+export async function recentFailureCount(payload: Payload, email: unknown, sinceMs: number, now = new Date()): Promise<number | null> {
+  const o = helpOf(payload)
+  const time = now.getTime()
+  if (typeof sinceMs !== 'number' || !Number.isFinite(sinceMs) || sinceMs > time) throw new Error('Sign-up: `recentFailureCount` needs `sinceMs`, a time in milliseconds that has already passed.')
+  const address = typed(email)
+  if (!address) return 0
+  try {
+    return await count(payload, o.failures, keyOf(payload, address), 'failure', Math.max(sinceMs, time - SIGN_IN_FAILURE_DAYS * DAY))
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: sign-in failures not readable, so the failure count is unknown' })
+    return null
+  }
+}
+
+export type HelpInput ={ email?: unknown; message?: unknown }
 export type HelpResult = { ok: true; message: string }
 
 /**
@@ -171,7 +193,7 @@ export async function requestSignInHelp(payload: Payload, input: HelpInput, req:
     }
   })()
   const told = stored.then(
-    (help) => (help ? tellStaff(payload, { about: 'signInHelp', help, url: adminURL(payload, o.help, help.id as ID) }, r) : undefined),
+    (help) => (help ? tellStaff(payload, { about: 'signInHelp', help, url: adminURL(payload, o.help, help.id as ID), locale: localeOf(payload, r), scope: site }, r) : undefined),
     () => undefined,
   )
   await answerOnTime(payload, answerAt, stored, told)

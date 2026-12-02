@@ -29,13 +29,19 @@ export const defaultEmails: Emails = {
       ...(note ? [note] : []),
       'Your request and the details you gave us will be deleted.',
     ]),
-  alreadyHasAccount: ({ signInURL, resetURL }) =>
-    plainEmail('You already have an account', [
-      'Someone asked for a new account with this email address, but you already have one.',
-      `Sign in here: ${signInURL}`,
-      `If you've forgotten your password, you can set a new one here: ${resetURL}`,
-      'If you didn\'t ask, you can ignore this email.',
-    ]),
+  alreadyHasAccount: ({ signInURL, resetURL, account }) =>
+    account.status === 'pending'
+      ? plainEmail('Your account request is already in', [
+          'Someone asked for a new account with this email address, but a request for it is already waiting for a person to look at it.',
+          'We\'ll email you as soon as it\'s decided. You don\'t need to do anything else.',
+          'If you didn\'t ask, you can ignore this email.',
+        ])
+      : plainEmail('You already have an account', [
+          'Someone asked for a new account with this email address, but you already have one.',
+          `Sign in here: ${signInURL}`,
+          `If you've forgotten your password, you can set a new one here: ${resetURL}`,
+          'If you didn\'t ask, you can ignore this email.',
+        ]),
   staffNotice: (notice) =>
     notice.about === 'signInHelp'
       ? plainEmail('Someone needs help signing in', ['Someone had trouble signing in more than once this week and asked for help. Open the request here:', notice.url, 'Tick Handled when you\'re done, and the request is deleted.'])

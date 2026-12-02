@@ -65,7 +65,7 @@ const fresh = (kind: string) => `${kind}${++n}@example.com`
 const OUTCOMES: Record<string, { mail: string[]; requests: number; make: () => Promise<string> }> = {
   new: { mail: ['Confirm your email to finish signing up'], requests: 1, make: async () => fresh('new') },
   'existing account': { mail: ['You already have an account'], requests: 0, make: () => account('active') },
-  'waiting account': { mail: [], requests: 0, make: () => account('pending') },
+  'waiting account': { mail: ['Your account request is already in'], requests: 0, make: () => account('pending') },
   'declined within retention': {
     mail: [],
     requests: 1,

@@ -41,6 +41,9 @@ export function requestsCollection(o: ResolvedSignup): CollectionConfig {
         ],
         admin: { position: 'sidebar', description: 'Change a waiting request to Approved or Declined. Nothing else can be changed here.' },
       },
+      // Staff resend a confirmation link from here. The host regenerates the import map (`payload generate:importmap`).
+      // A ui field takes no description, so the button shows its own.
+      { name: 'resendLink', type: 'ui', admin: { position: 'sidebar', components: { Field: '@extantape/payload-plugin-signup/client#ResendLinkButton' } } },
       { name: 'flag', type: 'text', admin: { readOnly: true, position: 'sidebar', description: 'Something the site\'s checks want you to see, for example that the person is a minor.' } },
       {
         name: 'note',
@@ -50,6 +53,7 @@ export function requestsCollection(o: ResolvedSignup): CollectionConfig {
       },
       { name: 'details', type: 'group', fields: o.fields.length ? o.fields : [{ name: 'none', type: 'text', admin: { hidden: true } }], admin: { readOnly: true } },
       { name: 'user', type: 'relationship', relationTo: o.users as never, admin: { readOnly: true, position: 'sidebar' } },
+      { name: 'locale', type: 'text', maxLength: 35, admin: { readOnly: true, position: 'sidebar', description: 'The language the person asked in. Later emails use it.' } },
       { name: 'verifiedAt', type: 'date', admin: { readOnly: true, position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
       { name: 'decidedAt', type: 'date', index: true, admin: { readOnly: true, position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
       { name: 'decidedBy', type: 'relationship', relationTo: o.users as never, admin: { readOnly: true, position: 'sidebar', description: 'Empty when it was approved automatically (open sign-up, or the site\'s rule for automatic approval).' } },
@@ -65,7 +69,7 @@ export function requestsCollection(o: ResolvedSignup): CollectionConfig {
           // Staff change only the decision, and only on a waiting request. Everything else stays as the plugin wrote it.
           const from = originalDoc?.status
           const to = data.status ?? from
-          for (const key of ['email', 'details', 'user', 'flag', 'verifiedAt', 'decidedAt', 'decidedBy', 'userData', 'tokenHash', 'tokenExpires']) data[key] = originalDoc?.[key]
+          for (const key of ['email', 'details', 'user', 'locale', 'flag', 'verifiedAt', 'decidedAt', 'decidedBy', 'userData', 'tokenHash', 'tokenExpires']) data[key] = originalDoc?.[key]
           if (to === from) return data
           if (from !== 'pending') throw new SignupError('notWaiting', from === 'unverified' ? 'This request isn\'t verified yet, so it can\'t be decided.' : 'This request has already been decided.')
           if (to !== 'approved' && to !== 'declined') throw new SignupError('badDecision', 'A waiting request can only be approved or declined.')

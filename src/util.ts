@@ -162,6 +162,42 @@ export const addressFromProxyHeaders = (req: Req): string | null => {
   return h?.get?.('x-forwarded-for')?.split(',').at(-1)?.trim() || null
 }
 
+/**
+ * A same-site relative path, or null. One to 2048 characters, starting with a single `/` that isn't followed by `/` or
+ * `\`, with no backslash, control character or space anywhere, and still on the same origin once parsed. Returns the
+ * normalized path, query and fragment, which is what gets sent.
+ */
+export function localPath(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 2048) return null
+  if (value[0] !== '/' || value[1] === '/' || value[1] === '\\') return null
+  if (/[\\\x00-\x20\x7f]/.test(value)) return null
+  try {
+    const url = new URL(value, 'http://site.invalid')
+    if (url.origin !== 'http://site.invalid') return null
+    const out = `${url.pathname}${url.search}${url.hash}`
+    // A normalized path that now starts with `//` would be read as another host.
+    return out.startsWith('/') && !out.startsWith('//') ? out : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The visitor's locale for a request, only when it is one the site lists: Payload's `req.locale` with localization on,
+ * else, without localization, `req.i18n.language` among `i18n.supportedLanguages`. Anything else is null, never what was typed.
+ */
+export function localeOf(payload: Payload, req: Req): string | null {
+  const loc = payload.config.localization
+  if (loc) {
+    // With localization on, only its locales count: an unlisted one is null, not the admin language.
+    const codes = loc.locales.map((l) => (typeof l === 'string' ? l : l.code))
+    return typeof req.locale === 'string' && codes.includes(req.locale) ? req.locale : null
+  }
+  const language = (req as { i18n?: { language?: unknown } }).i18n?.language
+  const supported = Object.keys((payload.config.i18n?.supportedLanguages ?? {}) as Record<string, unknown>)
+  return typeof language === 'string' && supported.includes(language) ? language : null
+}
+
 /** The default client address: none. Headers are read only when the host says how, with `clientAddress`. */
 export const noClientAddress = (): string | null => null
 

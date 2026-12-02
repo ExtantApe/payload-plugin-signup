@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.0 (not released)
+
+Eleven changes from the site-switch design (`docs/architecture/0001-site-switch-gaps.md`). Two behave differently for existing sites.
+
+Changes to existing behavior:
+
+- **A person whose request is waiting for approval now gets the existing-account email** when they ask again, with `account.status` of `'pending'` in its context. The default wording says the request is waiting and has no sign-in link. The form's answer is unchanged.
+- **`verifyHours` is checked and deprecated for `linkHours`.** It must be a whole number from 1 to 168, and giving both names with different values stops startup.
+- The requests collection has a new read-only `locale` field.
+
+New:
+
+- `afterConfirm`: a function that names a same-site path to send the person to after they confirm. The plugin's page answers `303` to a valid path, and JSON gains `next`. Anything else is dropped and logged without the value.
+- `holdAddress`: only an exact `false` lets an address through. A held address gets the same form answer, with no request and no email. A held address's link answers like an expired one and the request is deleted.
+- `resendSignup` and `POST /api/signup/resend` (managers only): a new link for a request that was never confirmed, with the same limits as a new request. The staff answer says what happened.
+- `locale` and `scope` in every email and staff notice, from the values stored on the request. `onApprove` gets `scope`.
+- `linkHours`, `recentFailureCount` (server code only, reads only), and the internal `addressOutcome` that `submitSignup` and `resendSignup` share.
+- `ResendLinkButton`, an admin button on the sign-up request's edit page (a `resendLink` field in the sidebar, shown only for unconfirmed requests) that resends the link and shows the reason the endpoint gives. It reads the request from Payload's `useDocumentInfo` and `useFormFields`, so the host's `@payloadcms/ui` is an optional peer dependency. It comes from the new `./client` export, and `react` (`>=19`) is now a peer dependency. **Hosts must regenerate the import map with `payload generate:importmap` after upgrading.**
+
+Fixes after review: a held link now answers `badLink` on the confirm page and the details endpoint (the read never deletes), a resend re-reads the request inside its transaction and answers 409 if the site changed, and `POST /api/signup/resend` takes JSON only (415 otherwise).
+
+Tested: the full suite passes, 310 of 310. New tests in `test/site-switch.test.ts` against an in-memory MongoDB replica set (see the counts in `docs/test-audit.md`), covering each item, the held and account refusals, the endpoint's 403 and 404 cases, and the two checks that need no new option. The button has jsdom tests (with the two Payload hooks mocked) in `test/client.test.tsx`: one send to `/api/signup/resend`, the busy state, the reason on success and on a refusal, an alert on failure, and a double click sending once. Not tested: the button in a real Payload admin or browser (so the import map entry and the real hooks are unchecked), a screen reader, contrast in a real theme, a real mail provider, SQL databases, and any real site.
+
 ## 0.4.0 (2026-11-29)
 
 **Breaking changes for every site, with security hardening: read Changes to existing behavior before upgrading (transactions required, client address no longer read from headers by default, onApprove runs before activation).**

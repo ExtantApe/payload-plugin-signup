@@ -292,13 +292,14 @@ describe('no account enumeration', () => {
     await expect(login(email, 'their own password')).resolves.toBeTruthy()
   })
 
-  it('answers the same for an address already waiting, without another email', async () => {
+  it('answers the same for an address already waiting, and sends it the existing-account email (0.5.0)', async () => {
     const email = fresh()
     await ask(email)
     await confirm(email)
     const before = mail.length
     await expect(ask(email)).resolves.toEqual({ ok: true, message: RECEIVED })
-    expect(mail.length).toBe(before)
+    await new Promise((r) => setTimeout(r, 300))
+    expect(mail.slice(before).map((m) => m.subject)).toEqual(['Your account request is already in'])
   })
 })
 
