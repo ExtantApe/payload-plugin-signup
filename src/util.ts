@@ -184,13 +184,14 @@ export function localPath(value: unknown): string | null {
 
 /**
  * The visitor's locale for a request, only when it is one the site lists: Payload's `req.locale` with localization on,
- * else `req.i18n.language` among `i18n.supportedLanguages`. Anything else is null, never what was typed.
+ * else, without localization, `req.i18n.language` among `i18n.supportedLanguages`. Anything else is null, never what was typed.
  */
 export function localeOf(payload: Payload, req: Req): string | null {
   const loc = payload.config.localization
-  if (loc && typeof req.locale === 'string') {
+  if (loc) {
+    // With localization on, only its locales count: an unlisted one is null, not the admin language.
     const codes = loc.locales.map((l) => (typeof l === 'string' ? l : l.code))
-    if (codes.includes(req.locale)) return req.locale
+    return typeof req.locale === 'string' && codes.includes(req.locale) ? req.locale : null
   }
   const language = (req as { i18n?: { language?: unknown } }).i18n?.language
   const supported = Object.keys((payload.config.i18n?.supportedLanguages ?? {}) as Record<string, unknown>)

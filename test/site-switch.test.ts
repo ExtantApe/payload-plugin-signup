@@ -169,7 +169,7 @@ describe('holdAddress (item 2)', () => {
 describe('resendSignup (item 3)', () => {
   it('replaces the link, stops the old one, and sends the email once', async () => {
     const hours: number[] = []
-    const site = await start('resend-ok', { linkHours: 6, emails: { verify: ({ hours: h, url }) => (hours.push(h), { subject: 'Confirm it', text: url }) } as never })
+    const site = await start('resend-ok', { linkHours: 6, emails: { verify: ({ hours: h, url }: { hours: number; url: string }) => (hours.push(h), { subject: 'Confirm it', text: url }) } as never })
     const email = fresh()
     await ask(site, email)
     const old = tokenFrom(site.mail, email)
@@ -394,12 +394,12 @@ describe('locale and scope in emails and notices (item 4)', () => {
     expect(seen.staff!.map((c) => c.locale)).toEqual(['fr'])
   })
 
-  it('without localization, locale is null', async () => {
+  it('without localization, locale is the admin language', async () => {
     const seen: unknown[] = []
     const site = await start('locale-none', { emails: { verify: (c: EmailContext & { url: string }) => (seen.push([c.locale, c.scope]), { subject: 'Confirm it', text: c.url }) } as never })
     await ask(site, fresh())
     await settle()
-    expect(seen).toEqual([[null, null]])
+    expect(seen).toEqual([['en', null]])
   })
 
   it('onApprove gets the site (scope), and the approved email gets locale and scope', async () => {
@@ -542,7 +542,7 @@ describe('two checks that need no new option', () => {
     ).rejects.toMatchObject({ status: 403 })
   })
 
-  it('open sign-up hands onApprove the stored site, even when scopeFor would answer another at confirm', async () => {
+  it('open sign-up hands onApprove the stored site, and a link opened under another site is a bad link', async () => {
     const calls: Doc[] = []
     let site = 'site-a'
     const s = await start('scope-open-site', {
@@ -560,6 +560,9 @@ describe('two checks that need no new option', () => {
     const email = fresh()
     await ask(s, email)
     site = 'site-b'
+    await expect(confirm(s, email)).rejects.toMatchObject({ code: 'badLink' })
+    expect(calls).toEqual([])
+    site = 'site-a'
     await confirm(s, email)
     expect(calls).toEqual([{ scope: 'site-a', stored: 'site-a', signupStatus: 'active' }])
   })

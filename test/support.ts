@@ -15,6 +15,7 @@ export type Site = {
   stop: () => Promise<void>
 }
 
+let sites = 0
 export const PW = 'correct horse battery'
 
 export async function startSite(
@@ -25,6 +26,8 @@ export async function startSite(
   const mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
   const mail: Mail[] = []
   const payload = await getPayload({
+    // Payload keeps one instance per key, so each site gets its own; the default key would hand back the stopped one.
+    key: `site-${++sites}-${name}`,
     config: await buildConfig({
       secret: 'test-secret-not-for-production',
       telemetry: false,
