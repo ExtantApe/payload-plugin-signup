@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.5.0 (not released)
+## 0.5.0 (2026-12-02)
+
+**Security release: no. Host action: yes.** Run `payload generate:importmap` after upgrading so the admin finds the new resend button. `POST /api/signup/resend` accepts JSON only and answers 415 otherwise. The admin button comes from the new `@extantape/payload-plugin-signup/client` export, which has an optional peer dependency on `@payloadcms/ui` (`^3.80.0`). Hardening in this release: a held address answers like an expired link on read and confirm, and resend re-reads the request inside its transaction.
 
 Eleven changes from the site-switch design (`docs/architecture/0001-site-switch-gaps.md`). Two behave differently for existing sites.
 
