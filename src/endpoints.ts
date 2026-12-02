@@ -1,7 +1,9 @@
 import type { Endpoint, PayloadRequest } from 'payload'
 
-import { currentMode, readSignupRequest, type RequestDetail, submitSignup, verifySignup } from './flow.js'
+import { isManager } from './access.js'
+import { currentMode, readSignupRequest, type RequestDetail, resendSignup, submitSignup, verifySignup } from './flow.js'
 import { requestSignInHelp } from './signInHelp.js'
+import type { ResolvedSignup } from './types.js'
 import { safeError, SignupError } from './util.js'
 
 /** A JSON answer. `setCookies` are the cookies the site's checks asked for, set on this response. */
@@ -128,6 +130,9 @@ export const signupEndpoints: Endpoint[] = [
         if (html && b.password !== b.confirm) throw new SignupError('passwordMismatch', 'The two passwords don\'t match. Please type the same password twice.')
         const { setCookies, ...out } = await verifySignup(req.payload, { token: b.token, password: b.password }, req)
         if (!html) return json(out, 200, setCookies)
+        // The site's own page to land on: a same-site path that `afterConfirm` gave and the flow checked.
+        if (out.next)
+          return withSetCookies(new Response(null, { status: 303, headers: { Location: out.next, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } }), setCookies)
         return out.status === 'active'
           ? page('You\'re in', '<p>Your email is confirmed and your account is ready. We\'ve sent you an email with the sign-in link.</p>', 200, setCookies)
           : page('Thanks, you\'re on the list', '<p>Your email is confirmed. A person will look at your request, and we\'ll email you when it\'s decided.</p>', 200, setCookies)
@@ -145,6 +150,25 @@ export const signupEndpoints: Endpoint[] = [
           return page('Confirm your email', `<p role="alert" class="error">${escape(message)}</p>${confirmForm(req, String(b.token ?? ''), shown)}`, 400)
         }
         return page('That didn\'t work', `<p>${escape(message)}</p>`, error instanceof SignupError ? error.status : 500, error instanceof SignupError ? error.setCookies : [])
+      }
+    },
+  },
+  {
+    // For managers only: a new link for a request that hasn't been confirmed. The answer says what happened, so no visitor gets it.
+    path: '/signup/resend',
+    method: 'post',
+    handler: async (req) => {
+      try {
+        const o = req.payload.config.custom?.signup as ResolvedSignup
+        if (!(await isManager(o, { req }))) throw new SignupError('forbidden', 'You can\'t do that.', 403)
+        const id = (await body(req)).id
+        if ((typeof id !== 'string' && typeof id !== 'number') || id === '') throw new SignupError('notFound', 'That request wasn\'t found.', 404)
+        // Read as this manager, so a tenant plugin's access applies: what they can't read answers like what doesn't exist.
+        const seen = await req.payload.findByID({ collection: o.requests as never, id, depth: 0, overrideAccess: false, user: req.user, disableErrors: true, req }).catch(() => null)
+        if (!seen) throw new SignupError('notFound', 'That request wasn\'t found.', 404)
+        return json(await resendSignup(req.payload, id, req), 202)
+      } catch (error) {
+        return failure(error, req)
       }
     },
   },

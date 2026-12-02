@@ -5,7 +5,7 @@ import { beforeChangeTraverseFields, beforeValidateTraverseFields, deepCopyObjec
 import { pruneSignInHelp } from './signInHelp.js'
 import type { ID, LimitKind, Req, SignupMode, StaffNotice, StaffReason } from './types.js'
 import { MODES } from './types.js'
-import { adminURL, asReq, cookiesOf, withOwnResponseHeaders, hashKey, hashToken, idOf, newToken, normalizeEmail, isWriteConflict, refuseUnique, requestFor, retryWriteConflict, safeError, signupOf, SignupError, transaction, validEmail, waitUntilTime } from './util.js'
+import { adminURL, asReq, cookiesOf, withOwnResponseHeaders, hashKey, hashToken, idOf, localeOf, localPath, newToken, normalizeEmail, isWriteConflict, refuseUnique, requestFor, retryWriteConflict, safeError, signupOf, SignupError, transaction, validEmail, waitUntilTime } from './util.js'
 
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const sys = { overrideAccess: true, depth: 0 } as const
@@ -201,6 +201,64 @@ async function checkRequest(payload: Payload, req: PayloadRequest, request: { em
 }
 
 // ---------------------------------------------------------------------------------------------
+// What an address gets
+
+/**
+ * Whether the site holds an address. Only exactly `false` lets it through: `true`, any other answer, a throw or a
+ * rejection holds it. The log says what kind of failure it was and never names the address.
+ */
+async function isHeld(payload: Payload, email: string, scope: ID | null, req: PayloadRequest): Promise<boolean> {
+  const o = signupOf(payload)
+  if (!o.holdAddress) return false
+  try {
+    const answer = await o.holdAddress(email, { scope, req, payload })
+    if (answer === false) return false
+    if (answer !== true) payload.logger.error({ msg: 'signup: holdAddress didn\'t answer true or false, so the address was held' })
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: holdAddress didn\'t answer true or false, so the address was held' })
+  }
+  return true
+}
+
+/** What happens for an address: nothing (held, or a decline stands), the existing-account email, or a link. */
+type Outcome =
+  | { outcome: 'nothing'; reason: 'held' | 'declined' }
+  | { outcome: 'hasAccount'; account: 'active' | 'pending' }
+  | { outcome: 'verify'; open: Doc | undefined }
+
+/**
+ * The one place that decides what an address gets, for `submitSignup` and `resendSignup` alike, so they can't drift
+ * apart. The same three lookups run in every case, so the timing says little about the address. It writes nothing.
+ */
+async function addressOutcome(payload: Payload, rq: PayloadRequest, email: string, { held }: { held: boolean }): Promise<Outcome> {
+  const o = signupOf(payload)
+  const existing = ((await payload.find({ collection: o.users as CollectionSlug, where: { email: { equals: email } }, limit: 1, pagination: false, ...sys, req: rq })).docs as Doc[])[0]
+  const declined = await payload.count({ collection: o.requests as CollectionSlug, where: { and: [{ email: { equals: email } }, { status: { equals: 'declined' } }] }, overrideAccess: true, req: rq })
+  const open = ((await payload.find({ collection: o.requests as CollectionSlug, where: { and: [{ email: { equals: email } }, { status: { equals: 'unverified' } }] }, limit: 1, pagination: false, ...sys, req: rq })).docs as Doc[])[0]
+  if (held) return { outcome: 'nothing', reason: 'held' }
+  // An account whose status is missing counts as active, as it does at sign-in.
+  if (existing) return { outcome: 'hasAccount', account: (existing.signupStatus ?? 'active') === 'active' ? 'active' : 'pending' }
+  // A decline stands for its retention time: asking again in that time changes nothing.
+  if (declined.totalDocs) return { outcome: 'nothing', reason: 'declined' }
+  return { outcome: 'verify', open }
+}
+
+/** The email an outcome sends, in the background after the work is saved. */
+async function sendOutcome(
+  payload: Payload,
+  r: PayloadRequest,
+  result: Outcome,
+  to: { email: string; name?: string; locale: string | null; scope: ID | null; token: string },
+): Promise<void> {
+  const o = signupOf(payload)
+  const u = urls(payload)
+  const { token, ...who } = to
+  if (result.outcome === 'verify') await send(payload, to.email, () => o.emails.verify({ ...who, url: u.verify(token), hours: o.linkHours, req: r, payload }))
+  if (result.outcome === 'hasAccount')
+    await send(payload, to.email, () => o.emails.alreadyHasAccount({ ...who, signInURL: u.signIn, resetURL: u.reset, account: { status: result.account }, req: r, payload }))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Submit
 
 /** What a taken request answers. `setCookies` is there only when a check asked for cookies. */
@@ -300,35 +358,35 @@ export async function submitSignup(payload: Payload, input: SignupInput, req: Re
   // the checks, so a slow check can't use it up.
   const answerAt = performance.now() + o.answerAfterMs
   const token = newToken()
-  const stored = (async () => {
+  const locale = localeOf(payload, r)
+  const sc = (scope ?? null) as ID | null
+  const stored = (async (): Promise<Outcome | null> => {
     // Per-email limit: past it, quietly do nothing (the same answer as any other request).
-    if (!(await allowed(payload, 'email', email, r))) return 'nothing'
+    if (!(await allowed(payload, 'email', email, r))) return null
+    // Once for each request, before the transaction, so a retry after a write conflict doesn't ask again.
+    const held = await isHeld(payload, email, sc, r)
     // Requests for one address at the same moment can collide on its open request. In a transaction of our own, the
     // one turned away runs again. A caller's transaction is the caller's to retry.
     const save = () => transaction(payload, r, async (tx) => {
       const rq = asReq(payload, tx)
-      // The same three lookups in every case, so the answer's timing says little about the address.
-      const existing = ((await payload.find({ collection: o.users as CollectionSlug, where: { email: { equals: email } }, limit: 1, pagination: false, ...sys, req: rq })).docs as Doc[])[0]
-      const declined = await payload.count({ collection: o.requests as CollectionSlug, where: { and: [{ email: { equals: email } }, { status: { equals: 'declined' } }] }, overrideAccess: true, req: rq })
-      const open = ((await payload.find({ collection: o.requests as CollectionSlug, where: { and: [{ email: { equals: email } }, { status: { equals: 'unverified' } }] }, limit: 1, pagination: false, ...sys, req: rq })).docs as Doc[])[0]
-      if (existing) return (existing.signupStatus ?? 'active') === 'active' ? 'hasAccount' : 'nothing'
-      // A decline stands for its retention time: asking again in that time changes nothing.
-      if (declined.totalDocs) return 'nothing'
+      const result = await addressOutcome(payload, rq, email, { held })
+      if (result.outcome !== 'verify') return result
       const request = {
         email,
         status: 'unverified',
         details,
+        locale,
         flag: flags.join('; ') || null,
         userData,
         user: null,
         tokenHash: hashToken(payload.secret, token),
-        tokenExpires: new Date(Date.now() + o.verifyHours * HOUR).toISOString(),
+        tokenExpires: new Date(Date.now() + o.linkHours * HOUR).toISOString(),
         ...(o.scopeField ? { [o.scopeField]: scope } : {}),
       }
       // One open request per address: a repeat before confirming replaces the earlier one (new details, new link).
-      if (open) await payload.update({ collection: o.requests as CollectionSlug, id: open.id, data: request as never, ...sys, context: internal, req: rq })
+      if (result.open) await payload.update({ collection: o.requests as CollectionSlug, id: result.open.id, data: request as never, ...sys, context: internal, req: rq })
       else await payload.create({ collection: o.requests as CollectionSlug, data: request as never, ...sys, context: internal, req: rq })
-      return 'verify'
+      return result
     })
     if (r.transactionID) return save()
     return retryWriteConflict(save)
@@ -337,16 +395,64 @@ export async function submitSignup(payload: Payload, input: SignupInput, req: Re
   // The email starts as soon as the work is saved. The answer never waits for it.
   const mailed = stored.then(
     async (outcome) => {
-      const u = urls(payload)
+      if (!outcome) return
       const name = typeof details.name === 'string' ? details.name : undefined
-      if (outcome === 'verify') await send(payload, email, () => o.emails.verify({ email, name, url: u.verify(token), hours: o.verifyHours, req: r, payload }))
-      if (outcome === 'hasAccount') await send(payload, email, () => o.emails.alreadyHasAccount({ email, name, signInURL: u.signIn, resetURL: u.reset, req: r, payload }))
+      await sendOutcome(payload, r, outcome, { email, name, locale, scope: sc, token })
     },
     // Saving failed: there's nothing to send, and the failure is thrown below.
     () => undefined,
   )
   await answerOnTime(payload, answerAt, stored, mailed)
   return taken()
+}
+
+/**
+ * Send a new confirmation link for a request that hasn't been confirmed. For staff: the answer says what happened,
+ * held addresses included, so a host must not pass it on to a visitor. It refuses as `submitSignup` does (the mode, the
+ * site-wide limit), counts against the same per-email limit, and then asks `holdAddress` and `addressOutcome` just as
+ * a request would. The earlier link stops working. The answer comes after `answerAfterMs`, and the email goes in the
+ * background. A failed save leaves the old link as it was and throws.
+ */
+export async function resendSignup(payload: Payload, requestId: ID, req: Req = {}): Promise<{ ok: true; message: string }> {
+  const o = signupOf(payload)
+  const r = await requestFor(payload, req)
+  const request = (await payload.findByID({ collection: o.requests as CollectionSlug, id: requestId, ...sys, disableErrors: true, req: asReq(payload, r) }).catch(() => null)) as Doc | null
+  if (!request) throw new SignupError('notFound', 'That request wasn\'t found.', 404)
+  if (request.status !== 'unverified') throw new SignupError('notUnverified', 'Only a request that hasn\'t been confirmed yet can get a new link.', 409)
+  const { mode, message } = await currentMode(payload)
+  if (mode === 'closed' || mode === 'invite-only') throw new SignupError(mode === 'closed' ? 'closed' : 'inviteOnly', message ?? 'Sign-up is closed for now.', 403)
+  if (!(await allowed(payload, 'site', 'all', r))) throw new SignupError('busy', 'Too many sign-up emails right now. Try again in an hour.', 429)
+
+  const email = request.email as string
+  const scope = (o.scopeField ? idOf(request[o.scopeField]) : null) as ID | null
+  const locale = typeof request.locale === 'string' ? request.locale : null
+  const name = typeof request.details?.name === 'string' ? request.details.name : undefined
+  const answerAt = performance.now() + o.answerAfterMs
+  const token = newToken()
+  const stored = (async (): Promise<{ result: Outcome | null; message: string }> => {
+    if (!(await allowed(payload, 'email', email, r))) return { result: null, message: 'Not sent: too many sign-up emails for this address in the last hour. Try again later.' }
+    const held = await isHeld(payload, email, scope, r)
+    const save = () => transaction(payload, r, async (tx) => {
+      const rq = asReq(payload, tx)
+      const result = await addressOutcome(payload, rq, email, { held })
+      if (result.outcome === 'nothing') return { result, message: result.reason === 'held' ? 'Not sent: this address is held.' : 'Not sent: this request was declined.' }
+      if (result.outcome === 'hasAccount') return { result, message: 'Not sent: this address already has an account (they were told).' }
+      // Another request has taken the address's open place since the button was shown.
+      if (result.open?.id !== request.id) throw new SignupError('notUnverified', 'Only a request that hasn\'t been confirmed yet can get a new link.', 409)
+      const data = { tokenHash: hashToken(payload.secret, token), tokenExpires: new Date(Date.now() + o.linkHours * HOUR).toISOString() }
+      await payload.update({ collection: o.requests as CollectionSlug, id: request.id as ID, data: data as never, ...sys, context: internal, req: rq })
+      return { result, message: 'A new link is on its way.' }
+    })
+    return r.transactionID ? save() : retryWriteConflict(save)
+  })()
+  const mailed = stored.then(
+    async ({ result }) => {
+      if (result) await sendOutcome(payload, r, result, { email, name, locale, scope, token })
+    },
+    () => undefined,
+  )
+  await answerOnTime(payload, answerAt, stored, mailed)
+  return { ok: true, message: (await stored).message }
 }
 
 /**
@@ -462,8 +568,11 @@ async function linkScope(o: ReturnType<typeof signupOf>, r: Req): Promise<Where[
 }
 
 export type VerifyInput = { token?: unknown; password?: unknown }
-/** What a confirm answers: `active` in open mode or when approved automatically. `setCookies` is there only when a confirm check asked for cookies. */
-export type VerifyResult = { status: 'pending' | 'active'; setCookies?: string[] }
+/**
+ * What a confirm answers: `active` in open mode or when approved automatically. `next` is a same-site relative path,
+ * there only when the site's `afterConfirm` gave a valid one. `setCookies` is there only when a confirm check asked for cookies.
+ */
+export type VerifyResult = { status: 'pending' | 'active'; next?: string; setCookies?: string[] }
 
 /**
  * Confirm the email from the link, choosing the account's password: only the person with the inbox can do this,
@@ -499,6 +608,12 @@ export async function verifySignup(payload: Payload, input: VerifyInput, req: Re
     const where: Where = { and: [{ tokenHash: { equals: hashToken(payload.secret, token) } }, { status: { equals: 'unverified' } }, ...scoped] }
     const request = ((await payload.find({ collection: o.requests as CollectionSlug, where, limit: 1, pagination: false, ...sys, req: rq })).docs as Doc[])[0]
     if (!request || !request.tokenExpires || new Date(request.tokenExpires).getTime() < Date.now()) throw bad
+    // A held address answers as an expired link does, and its request is dropped, so lifting the hold lets a new
+    // request continue. This comes before anything that could tell the person more (an account, a check).
+    if (await isHeld(payload, request.email as string, (o.scopeField ? idOf(request[o.scopeField]) : null) as ID | null, r)) {
+      await payload.delete({ collection: o.requests as CollectionSlug, id: request.id as ID, ...sys, context: internal, req: rq })
+      return { status: 'held' as const, request }
+    }
     // An account made for this address since they asked (an invitation, say): theirs already; nothing to make.
     const existing = await payload.count({ collection: o.users as CollectionSlug, where: { email: { equals: request.email } }, overrideAccess: true, req: rq })
     if (existing.totalDocs) throw new SignupError('hasAccount', 'This address already has an account. Sign in, or set a new password if you\'ve forgotten it.', 409)
@@ -547,29 +662,60 @@ export async function verifySignup(payload: Payload, input: VerifyInput, req: Re
     throw error
   })
 
+  // Held: dropped and committed, and answered exactly as an expired link is.
+  if (result.status === 'held') throw bad
   // Refused at confirm: the decline is committed, then the person is told why. No account was made.
   if (result.status === 'refused') throw withCookies(new SignupError('refused', result.message))
   const name = typeof result.request.details?.name === 'string' ? result.request.details.name : undefined
   const email = result.request.email as string
-  let status = result.status
+  // The request's own language and site, never the confirming visitor's.
+  const locale = typeof result.request.locale === 'string' ? result.request.locale : null
+  const scope = (o.scopeField ? idOf(result.request[o.scopeField]) : null) as ID | null
+  let status: 'pending' | 'active' = result.status
   if (status === 'pending') {
     // Inside a caller's transaction nothing is committed yet, and a failed approval would roll the caller's work
     // back, so the request waits for staff.
     const left = r.transactionID ? 'waiting' : await approveIfClear(payload, result.request.id as ID, mode, r)
     if (left === null) status = 'active'
     else {
-      await send(payload, email, () => o.emails.pending({ email, name, req: r, payload }))
+      await send(payload, email, () => o.emails.pending({ email, name, locale, scope, req: r, payload }))
       if (o.notifyStaff) {
         // The request as it is now, without the link's hash or what checks set for the account.
         const now = (await payload.findByID({ collection: o.requests as CollectionSlug, id: result.request.id as ID, ...sys, disableErrors: true, req: asReq(payload, r) }).catch(() => null)) as Doc | null
         const { tokenHash: _hash, userData: _data, ...request } = now ?? { id: result.request.id }
-        await tellStaff(payload, { about: 'request', reason: left, request, url: adminURL(payload, o.requests, result.request.id as ID) }, r)
+        await tellStaff(payload, { about: 'request', reason: left, request, url: adminURL(payload, o.requests, result.request.id as ID), locale, scope }, r)
       }
     }
   }
   // Approved (open mode): `decide` queued the email; it goes now that the transaction has committed.
   else if (queued) await flushAfterCommit(queued)
-  return { status, ...(setCookies.length ? { setCookies: [...setCookies] } : {}) }
+  const next = await whereNext(payload, result.request, status, r)
+  return { status, ...(next ? { next } : {}), ...(setCookies.length ? { setCookies: [...setCookies] } : {}) }
+}
+
+/**
+ * Where the site wants the person sent after confirming, from `afterConfirm`, once the confirm has committed and
+ * automatic approval has run. Only a same-site relative path counts. A throw, a rejection, nothing, or any other value
+ * gives null and the plugin's own page; the log never holds the value. The confirm is never undone.
+ */
+async function whereNext(payload: Payload, request: Doc, status: 'pending' | 'active', r: PayloadRequest): Promise<string | null> {
+  const o = signupOf(payload)
+  if (!o.afterConfirm) return null
+  try {
+    // The request as it is now: the one read at confirm was read before its account was made.
+    const userID = idOf(((await payload.findByID({ collection: o.requests as CollectionSlug, id: request.id as ID, ...sys, disableErrors: true, req: asReq(payload, r) })) as Doc | null)?.user)
+    const found = userID === null ? null : ((await payload.findByID({ collection: o.users as CollectionSlug, id: userID, ...sys, disableErrors: true, req: asReq(payload, r) })) as Doc | null)
+    if (!found) return null
+    // Payload's read already leaves out the hash and salt. Anything secret-shaped is taken out again here.
+    const { hash: _hash, salt: _salt, password: _password, resetPasswordToken: _reset, _verificationToken: _verify, sessions: _sessions, ...user } = found
+    const answer = await o.afterConfirm({ user, status, req: r, payload })
+    const path = localPath(answer)
+    if (path === null && answer !== null && answer !== undefined) payload.logger.warn({ msg: 'signup: afterConfirm gave a path that isn\'t a same-site relative path' })
+    return path
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: afterConfirm failed, so the plugin\'s own page is shown' })
+    return null
+  }
 }
 
 /**
@@ -637,21 +783,23 @@ export async function decide(payload: Payload, request: Doc, to: 'approved' | 'd
   const by = req.user && req.user.collection === o.users ? idOf(req.user) : null
   const r = asReq(payload, req)
   const name = typeof request.details?.name === 'string' ? request.details.name : undefined
+  const locale = typeof request.locale === 'string' && request.locale ? request.locale : null
+  const scope = (o.scopeField ? idOf(request[o.scopeField]) : null) as ID | null
   if (to === 'approved') {
     if (userID === null) throw new SignupError('noAccount', 'This request has no account to approve.')
     const user = (await payload.findByID({ collection: o.users as CollectionSlug, id: userID, ...sys, disableErrors: true, req: r })) as Doc | null
     if (!user) throw new SignupError('noAccount', 'This request has no account to approve.')
     // Every check before the account can sign in: a refusal here leaves it waiting, with or without a transaction.
-    await o.onApprove?.({ user: { ...user, signupStatus: 'active' }, request, req: r, payload })
+    await o.onApprove?.({ user: { ...user, signupStatus: 'active' }, request, scope, req: r, payload })
     const activate = () => payload.update({ collection: o.users as CollectionSlug, id: userID, data: { signupStatus: 'active' } as never, ...sys, req: r })
     // Payload leaves a promise of nothing on `req.transactionID` when the database has no transactions, so await it.
     if (await req.transactionID) await activate()
     else after(req, () => activateOrUndo(payload, request.id as ID, userID, activate))
-    after(req, () => send(payload, request.email, () => o.emails.approved({ email: request.email, name, signInURL: urls(payload).signIn, req: r, payload })))
+    after(req, () => send(payload, request.email, () => o.emails.approved({ email: request.email, name, signInURL: urls(payload).signIn, locale, scope, req: r, payload })))
   } else {
     if (userID !== null) await payload.delete({ collection: o.users as CollectionSlug, id: userID, ...sys, req: r })
     const note = typeof request.note === 'string' && request.note.trim() ? request.note.trim() : undefined
-    after(req, () => send(payload, request.email, () => o.emails.declined({ email: request.email, name, note, req: r, payload })))
+    after(req, () => send(payload, request.email, () => o.emails.declined({ email: request.email, name, note, locale, scope, req: r, payload })))
   }
   return { ...request, status: to, decidedAt: new Date().toISOString(), decidedBy: by, user: to === 'declined' ? null : userID, tokenHash: null, tokenExpires: null }
 }

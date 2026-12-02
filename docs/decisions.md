@@ -91,3 +91,8 @@ Dated decisions for this repo, newest last.
 - A help request is answered after `answerAfterMs`, stored or not, with the staff notice sent after the answer, reusing the sign-up form's timing code.
 - With Payload's lock on, the lock's error at sign-in is recorded as a failure, like a wrong password. Payload's own sign-in answer still differs for a locked account; that is Payload's and is documented.
 - `autoApprove` isn't given `userData`. The README tells hosts to flag minors in their checks or to read the account inside the rule.
+- 2026-12-01 (owner, K969): staff who resend a link are told the reason ("held", "has an account", "declined"). A held address at confirm answers like an expired link and the request is dropped. A waiting account gets the existing-account email.
+- 2026-12-01: `resendSignup` finds the request by id with the plugin's own access, and the endpoint first reads it as the signed-in manager, so a tenant plugin's read rule applies and an unreadable request answers 404 like a missing one.
+- 2026-12-01: the held check at confirm runs before the account check, so a held address shows nothing about accounts. The path from `afterConfirm` is checked twice (shape, then after parsing against a made-up origin), because a path can parse to a protocol-relative one.
+- 2026-12-01: the resend admin button was left out of the build. The session had under 31 GB free, so React and Testing Library weren't installed. The `resendLink` field was removed from the collection so no host needs an import map entry that doesn't exist.
+

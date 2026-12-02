@@ -2,6 +2,24 @@
 
 Newest first.
 
+## 2026-12-01: site-switch gaps (0.5.0, unfinished run)
+
+Tests were written for every promise below in `test/site-switch.test.ts`. The full suite did not run to the end in the build session (one test file stalled, and it was stopped by hand), so none of these is confirmed passing. The first run of the older tests gave 243 passing and 5 failing, all from the waiting-account email, and those tests were updated afterwards and not rerun.
+
+| Promise | Tests |
+| --- | --- |
+| `afterConfirm` gives only a valid same-site path, never fails the confirm, and logs no address or value | `afterConfirm (item 1)` |
+| Only an exact `false` lets an address through, a held address answers the same, sends and stores nothing, and a held link answers `badLink` | `holdAddress (item 2)` |
+| A resend replaces the link, respects status, mode and limits, tells staff why, and answers on time | `resendSignup (item 3)` |
+| The endpoint refuses non-managers with 403 and answers 404 alike for unknown and unreadable requests | `the resend endpoint` |
+| Locale and scope come from the stored request | `locale and scope in emails and notices (item 4)` |
+| `linkHours` sets the expiry and bad values stop startup | `linkHours (item 5)` |
+| A waiting account gets the existing-account email and the form answers the same | `a waiting account (item 8)` |
+| `recentFailureCount` reads only, clamps, fails plainly, and no endpoint uses it | `recentFailureCount (item 9)` |
+| Local API creation works and `onApprove` gets the stored site | `two checks that need no new option` |
+
+- **Gaps.** The admin button and its jsdom tests (not built).
+
 ## 2026-11-29: the site-wide help cap never shows
 
 Suite: 245 tests before, 248 after (`npx vitest run`). Made-up typed addresses at example.com. Three tests from the entry below were replaced: the full-cap answer, the limiter that can't decide, and the limiter asked with `count`.

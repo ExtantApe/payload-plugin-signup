@@ -50,7 +50,11 @@ export type Check = (args: { data: Record<string, unknown>; answers: Record<stri
 export type ConfirmCheck = (args: { data: Record<string, unknown>; email: string; flag: string | null; req: PayloadRequest; payload: Payload }) => CheckResult | void | Promise<CheckResult | void>
 
 export type Email = { subject: string; html: string; text: string }
-export type EmailContext = { email: string; name?: string; req: Req; payload: Payload }
+/**
+ * `locale` and `scope` are the request's own: worked out when it was asked, and for every later email read from the
+ * stored request, never from whoever is confirming or deciding.
+ */
+export type EmailContext = { email: string; name?: string; locale: string | null; scope: ID | null; req: Req; payload: Payload }
 export type Emails = {
   /** The link that proves they own the address. Sent for new requests (and again on a repeat). */
   verify: (ctx: EmailContext & { url: string; hours: number }) => Email | Promise<Email>
@@ -60,8 +64,11 @@ export type Emails = {
   approved: (ctx: EmailContext & { signInURL: string }) => Email | Promise<Email>
   /** Declined: polite, with the optional note staff wrote for them. */
   declined: (ctx: EmailContext & { note?: string }) => Email | Promise<Email>
-  /** Someone asked with an address that already has an account: sent instead of a request, so the form never tells. */
-  alreadyHasAccount: (ctx: EmailContext & { signInURL: string; resetURL: string }) => Email | Promise<Email>
+  /**
+   * Someone asked with an address that already has an account, active or still waiting for approval: sent instead of a
+   * request, so the form never tells. `account.status` is all it is told about the account.
+   */
+  alreadyHasAccount: (ctx: EmailContext & { signInURL: string; resetURL: string; account: { status: 'active' | 'pending' } }) => Email | Promise<Email>
   /** To the `notifyStaff` addresses, when something is left for staff. The default names nobody: it gives the reason and the link. */
   staffNotice: (ctx: StaffNotice & { req: Req; payload: Payload }) => Email | Promise<Email>
 }
@@ -77,8 +84,8 @@ export type StaffReason = 'waiting' | 'flagged' | 'notApproved' | 'failed'
 
 /** What staff are told about: a request left for them, with the reason, or a new sign-in help request. `url` opens it in the admin. */
 export type StaffNotice =
-  | { about: 'request'; reason: StaffReason; request: Record<string, unknown>; url: string }
-  | { about: 'signInHelp'; help: Record<string, unknown>; url: string }
+  | { about: 'request'; reason: StaffReason; request: Record<string, unknown>; url: string; locale: string | null; scope: ID | null }
+  | { about: 'signInHelp'; help: Record<string, unknown>; url: string; locale: string | null; scope: ID | null }
 
 /** Whether a sign-in try for an address should pass the site's extra check first. `unknown`: the record couldn't be read. */
 export type StepUp = 'yes' | 'no' | 'unknown'
@@ -126,7 +133,20 @@ export type SignupPluginOptions = {
    * It runs before the account is activated, so a refusal leaves the account unable to sign in. `user` is the account
    * as it will be, with `signupStatus: 'active'`.
    */
-  onApprove?: (args: { user: Record<string, unknown>; request: Record<string, unknown>; req: Req; payload: Payload }) => void | Promise<void>
+  onApprove?: (args: { user: Record<string, unknown>; request: Record<string, unknown>; scope: ID | null; req: Req; payload: Payload }) => void | Promise<void>
+  /**
+   * Where to send the person after they confirm: a same-site relative path such as `/welcome`, read after the confirm
+   * has committed and automatic approval has run, so `status` is final. Anything else (a throw, `null`, an absolute
+   * URL, `//host`) is ignored and the plugin's own page is shown. `user` is the account as Payload reads it, without
+   * its password hash.
+   */
+  afterConfirm?: (args: { user: Record<string, unknown>; status: 'pending' | 'active'; req: PayloadRequest; payload: Payload }) => string | null | undefined | Promise<string | null | undefined>
+  /**
+   * Hold an address: only exactly `false` lets it through. A held address gets the usual answer and nothing is saved or
+   * sent; at confirm, its link answers like an expired one. `true`, any other answer, a throw or a rejection holds it.
+   * `scope` is the request's site with `scopeField`, else null.
+   */
+  holdAddress?: (email: string, args: { scope: ID | null; req: PayloadRequest; payload: Payload }) => boolean | Promise<boolean>
   /**
    * Approve a confirmed request without staff, in approval mode. Asked once the person has confirmed, with the waiting
    * request and its account, and only when no check flagged the request. Only an answer of exactly `true` approves,
@@ -195,7 +215,9 @@ export type SignupPluginOptions = {
    * safe for a stranger to read. Hidden fields and fields with their own read access are never shown.
    */
   confirmShows?: string[]
-  /** Hours a verification link works. Default 48. */
+  /** Hours a confirmation link works: a whole number from 1 to 168. Default 48. */
+  linkHours?: number
+  /** Deprecated: use `linkHours`. Same check; if both are given they must match. */
   verifyHours?: number
   /** Minimum password length. Default 10. */
   minPasswordLength?: number
@@ -217,7 +239,7 @@ export type SignupPluginOptions = {
   waitUntil?: (work: Promise<unknown>) => void
 }
 
-export type ResolvedSignup = Required<Pick<SignupPluginOptions, 'retentionDays' | 'verifyHours' | 'minPasswordLength' | 'adminGroup'>> & {
+export type ResolvedSignup = Required<Pick<SignupPluginOptions, 'retentionDays' | 'linkHours' | 'minPasswordLength' | 'adminGroup'>> & {
   users: string
   requests: string
   settings: string
@@ -233,6 +255,8 @@ export type ResolvedSignup = Required<Pick<SignupPluginOptions, 'retentionDays' 
   confirmChecks: ConfirmCheck[]
   toUser: NonNullable<SignupPluginOptions['toUser']>
   onApprove?: SignupPluginOptions['onApprove']
+  afterConfirm?: SignupPluginOptions['afterConfirm']
+  holdAddress?: SignupPluginOptions['holdAddress']
   emails: Emails
   urls: SignupPluginOptions['urls']
   rateLimit?: RateLimit

@@ -58,6 +58,8 @@ export const signupPlugin =
       confirmChecks: options.confirmChecks ?? [],
       toUser: options.toUser ?? ((data) => (typeof data.name === 'string' ? { name: data.name } : {})),
       onApprove: options.onApprove,
+      afterConfirm: options.afterConfirm,
+      holdAddress: options.holdAddress,
       emails: { ...defaultEmails, ...options.emails },
       urls: options.urls,
       rateLimit: options.rateLimit,
@@ -69,7 +71,7 @@ export const signupPlugin =
       scopeField: options.scopeField,
       scopeFor: options.scopeFor,
       retentionDays: options.retentionDays ?? 90,
-      verifyHours: options.verifyHours ?? 48,
+      linkHours: options.linkHours ?? options.verifyHours ?? 48,
       confirmShows: options.confirmShows ?? [],
       minPasswordLength: options.minPasswordLength ?? 10,
       forceMode: lockedMode(options.forceMode),
@@ -79,6 +81,8 @@ export const signupPlugin =
     }
     if (!Number.isInteger(o.answerAfterMs) || o.answerAfterMs < 500 || o.answerAfterMs > 10_000)
       throw new Error('Sign-up: `answerAfterMs` must be a whole number of milliseconds from 500 to 10000.')
+    if (!Number.isInteger(o.linkHours) || o.linkHours < 1 || o.linkHours > 168 || (options.verifyHours !== undefined && options.linkHours !== undefined && options.verifyHours !== options.linkHours))
+      throw new Error(options.verifyHours !== undefined && options.linkHours !== undefined && options.verifyHours !== options.linkHours ? 'Sign-up: `verifyHours` is the old name of `linkHours`; give one, or the same value for both.' : 'Sign-up: `linkHours` must be a whole number of hours from 1 to 168.')
     // Fail closed: without it, every signed-in member (children included) could read and decide the queue.
     if (typeof o.manage !== 'function') throw new Error('Sign-up: give `access.manage`, saying who may see and decide sign-up requests and change the mode.')
     if (o.scopeField && !o.scopeFor) throw new Error('Sign-up: with `scopeField`, give `scopeFor` so each request knows its site.')
