@@ -2,7 +2,7 @@ import type { Endpoint, PayloadRequest } from 'payload'
 
 import { isManager } from './access.js'
 import { currentMode, readSignupRequest, type RequestDetail, resendSignup, submitSignup, verifySignup } from './flow.js'
-import { requestSignInHelp } from './signInHelp.js'
+import { droppedHelpCount, requestSignInHelp } from './signInHelp.js'
 import type { ResolvedSignup } from './types.js'
 import { safeError, SignupError } from './util.js'
 
@@ -185,6 +185,35 @@ export const signInHelpEndpoints: Endpoint[] = [
       try {
         const b = await body(req)
         return json(await requestSignInHelp(req.payload, { email: b.email, message: b.message }, req), 202)
+      } catch (error) {
+        return failure(error, req)
+      }
+    },
+  },
+  {
+    // For managers only: how many help requests were dropped in the last `hours` (1 to 168, default 24). A count and
+    // nothing else. With `scopeField`, only a manager who sees every site (`signInHelp.sites` answers 'all') gets it.
+    path: '/signup/sign-in-help/dropped',
+    method: 'get',
+    handler: async (req) => {
+      try {
+        const o = req.payload.config.custom?.signup as ResolvedSignup
+        if (!(await isManager(o, { req }))) throw new SignupError('forbidden', 'You can\'t do that.', 403)
+        if (o.scopeField) {
+          let sites: unknown
+          try {
+            sites = await o.signInHelp?.sites?.({ req })
+          } catch {
+            sites = null
+          }
+          if (sites !== 'all') throw new SignupError('forbidden', 'You can\'t do that.', 403)
+        }
+        const asked = new URL(req.url ?? 'http://x').searchParams.get('hours')
+        const hours = asked === null ? 24 : Number(asked)
+        if (!Number.isInteger(hours) || hours < 1 || hours > 168) throw new SignupError('hours', 'Ask for a whole number of hours from 1 to 168.', 400)
+        const dropped = await droppedHelpCount(req.payload, Date.now() - hours * 3_600_000)
+        if (dropped === null) throw new SignupError('unavailable', 'The count can\'t be read just now.', 503)
+        return json({ dropped, hours })
       } catch (error) {
         return failure(error, req)
       }

@@ -3,7 +3,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, getPayload, handleEndpoints, type Config, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { HELP_RECEIVED, needsSignInHelp, needsStepUp, pruneSignupRequests, recordSignInFailure, requestSignInHelp, signupPlugin, type StaffNotice } from '../src/index.js'
+import { droppedHelpCount, HELP_RECEIVED, needsSignInHelp, needsStepUp, pruneSignupRequests, recordSignInFailure, requestSignInHelp, signupPlugin, type StaffNotice } from '../src/index.js'
 import { addressFromProxyHeaders } from '../src/index.js'
 
 // Sign-in help: failed sign-ins by typed address, the step-up and help answers, and help requests for managers.
@@ -741,6 +741,85 @@ describe('retention', () => {
   })
 })
 
+describe('dropped help requests', () => {
+  const lastMinute = () => Date.now() - MINUTE
+  const token = async (u: Doc) => ((await payload.login({ collection: 'users', data: { email: u.email, password: PW } })) as Doc).token as string
+  const dropped = async (who: Doc | null, query = '') =>
+    handleEndpoints({
+      config: payload.config,
+      request: new Request(`http://localhost/api/signup/sign-in-help/dropped${query}`, { headers: who ? { Authorization: `JWT ${await token(who)}` } : {} }),
+    })
+
+  it('counts a request the site-wide cap turned away, and nothing for one that was stored or never offered', async () => {
+    const o = payload.config.custom!.signup as Doc
+    o.limits.helpSite = 1
+    try {
+      const [first, second, third] = [fresh(), fresh(), fresh()]
+      for (const email of [first, second, third]) await fail(email, 6)
+      await help(first)
+      expect(await droppedHelpCount(payload, lastMinute())).toBe(0)
+      await help(fresh())
+      expect(await droppedHelpCount(payload, lastMinute())).toBe(0)
+      await help(second)
+      await help(third)
+      expect(await droppedHelpCount(payload, lastMinute())).toBe(2)
+      expect(await helps()).toHaveLength(1)
+      // Only a kind, a fixed key and a time: no address, no message.
+      const rows = (await failures()).filter((f) => f.kind === 'dropped')
+      expect(rows).toHaveLength(2)
+      for (const row of rows) expect(Object.keys(row).sort()).toEqual(['at', 'id', 'keyHash', 'kind'])
+      expect(JSON.stringify(rows)).not.toContain('example.com')
+    } finally {
+      o.limits.helpSite = 20
+    }
+  })
+
+  it('counts a request that would be stored and couldn\'t be saved, and counts only inside the time asked for', async () => {
+    const email = fresh()
+    await fail(email, 6)
+    const real = payload.create.bind(payload)
+    vi.spyOn(payload, 'create').mockImplementation(((args: Doc) => (args.collection === 'sign-in-help' ? Promise.reject(new Error('made-up outage')) : real(args as never))) as never)
+    await help(email, 'site-a', 'A made-up message')
+    vi.restoreAllMocks()
+    expect(await droppedHelpCount(payload, lastMinute())).toBe(1)
+    expect(await droppedHelpCount(payload, Date.now() + 0)).toBe(0)
+    expect(JSON.stringify(await failures())).not.toContain('made-up message')
+  })
+
+  it('refuses a time that hasn\'t passed, answers null when the count can\'t be read', async () => {
+    await expect(droppedHelpCount(payload, Date.now() + DAY)).rejects.toThrow(/already passed/)
+    await expect(droppedHelpCount(payload, Number.NaN)).rejects.toThrow(/already passed/)
+    vi.spyOn(payload, 'count').mockRejectedValue(new Error('made-up outage'))
+    expect(await droppedHelpCount(payload, lastMinute())).toBeNull()
+  })
+
+  it('gives managers who see every site the count, and refuses everyone else with nothing counted or changed', async () => {
+    const o = payload.config.custom!.signup as Doc
+    o.limits.helpSite = 1
+    try {
+      const [a, b] = [fresh(), fresh()]
+      await fail(a, 6)
+      await fail(b, 6)
+      await help(a)
+      await help(b)
+    } finally {
+      o.limits.helpSite = 20
+    }
+    const ok = await dropped(everywhere)
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toEqual({ dropped: 1, hours: 24 })
+    expect(await (await dropped(everywhere, '?hours=168')).json()).toEqual({ dropped: 1, hours: 168 })
+    // A manager of one site can't read a count that spans sites; a member and a signed-out visitor can't read it at all.
+    for (const who of [atA, member, null]) {
+      const refusal = await dropped(who)
+      expect(refusal.status).toBe(403)
+      expect(await refusal.json()).toEqual({ error: { code: 'forbidden', message: 'You can\'t do that.' } })
+    }
+    for (const bad of ['0', '169', '1.5', 'x', '']) expect((await dropped(everywhere, `?hours=${bad}`)).status).toBe(400)
+    expect(await droppedHelpCount(payload, lastMinute())).toBe(1)
+  })
+})
+
 describe('setup', () => {
   const base = { collections: [{ slug: 'users', auth: true, fields: [] }] }
   const start = (extra: Doc) => signupPlugin({ access: { manage: () => true }, ...extra })(base as never) as Config
@@ -753,6 +832,8 @@ describe('setup', () => {
     const on = start({ signInHelp: true })
     expect(on.collections!.map((c) => c.slug)).toEqual(['users', 'signup-requests', 'signup-attempts', 'sign-in-failures', 'sign-in-help'])
     expect(on.endpoints!.map((e) => e.path)).toContain('/signup/sign-in-help')
+    expect(on.endpoints!.map((e) => e.path)).toContain('/signup/sign-in-help/dropped')
+    expect(off.endpoints!.map((e) => e.path)).not.toContain('/signup/sign-in-help/dropped')
     // Without scopeField there is no site to keep.
     expect(on.collections![4]!.fields.map((f) => (f as Doc).name)).toEqual(['email', 'message', 'handled'])
   })
