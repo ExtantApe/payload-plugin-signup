@@ -30,7 +30,7 @@ const keyOf = (payload: Payload, email: string) => createHmac('sha256', payload.
 
 const iso = (time: number) => new Date(time).toISOString()
 
-const count = async (payload: Payload, slug: string, keyHash: string, kind: 'failure' | 'run', after: number) =>
+const count = async (payload: Payload, slug: string, keyHash: string, kind: 'failure' | 'run' | 'dropped', after: number) =>
   (await payload.count({ collection: slug as CollectionSlug, where: { and: [{ keyHash: { equals: keyHash } }, { kind: { equals: kind } }, { at: { greater_than: iso(after) } }] }, overrideAccess: true })).totalDocs
 
 const runs = (payload: Payload, o: ResolvedSignup, keyHash: string, now: number) => count(payload, o.failures, keyHash, 'run', now - SIGN_IN_FAILURE_DAYS * DAY)
@@ -119,6 +119,37 @@ export async function recentFailureCount(payload: Payload, email: unknown, since
   }
 }
 
+/** The one key every dropped-help record carries. It names nobody: only that a request was dropped, and when. */
+const DROPPED_KEY = 'help'
+
+/** Note that a help request was dropped (cap reached, limiter broken, or save failed). Never throws, never stores the address. */
+async function noteDropped(payload: Payload, o: ResolvedSignup): Promise<void> {
+  try {
+    await payload.create({ collection: o.failures as CollectionSlug, data: { kind: 'dropped', keyHash: DROPPED_KEY, at: iso(Date.now()) } as never, ...sys })
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: a dropped help request could not be counted' })
+  }
+}
+
+/**
+ * How many help requests the plugin dropped since `sinceMs` (a time in milliseconds), for managers to see: the
+ * site-wide cap was reached or couldn't be checked, or the save failed. The request that would have been stored
+ * wasn't, and the caller was thanked as usual. Only a count and a time are kept, for 7 days, with no address and no
+ * message. `sinceMs` is clamped to those 7 days. It throws a plain `Error` when sign-in help is off or `sinceMs` isn't
+ * a time that has passed, and answers `null` if the count can't be read.
+ */
+export async function droppedHelpCount(payload: Payload, sinceMs: number, now = new Date()): Promise<number | null> {
+  const o = helpOf(payload)
+  const time = now.getTime()
+  if (typeof sinceMs !== 'number' || !Number.isFinite(sinceMs) || sinceMs > time) throw new Error('Sign-up: `droppedHelpCount` needs `sinceMs`, a time in milliseconds that has already passed.')
+  try {
+    return await count(payload, o.failures, DROPPED_KEY, 'dropped', Math.max(sinceMs, time - SIGN_IN_FAILURE_DAYS * DAY))
+  } catch (error) {
+    payload.logger.error({ err: safeError(error), msg: 'signup: dropped help requests not readable, so the count is unknown' })
+    return null
+  }
+}
+
 export type HelpInput ={ email?: unknown; message?: unknown }
 export type HelpResult = { ok: true; message: string }
 
@@ -178,6 +209,7 @@ export async function requestSignInHelp(payload: Payload, input: HelpInput, req:
     // it, or with a limiter that breaks or answers anything but `true`, nothing is stored and the answer is the usual one.
     if (!(await allowed(payload, 'helpSite', 'all', r))) {
       payload.logger.warn({ msg: 'signup: the site-wide sign-in help cap (helpSite) is reached or could not be checked, so a help request was not stored' })
+      await noteDropped(payload, o)
       return null
     }
     try {
@@ -189,6 +221,7 @@ export async function requestSignInHelp(payload: Payload, input: HelpInput, req:
       })) as Doc
     } catch (error) {
       payload.logger.error({ err: safeError(error), msg: 'signup: a help request could not be saved, so it was not stored' })
+      await noteDropped(payload, o)
       return null
     }
   })()

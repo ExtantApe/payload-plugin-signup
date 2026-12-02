@@ -2,6 +2,23 @@
 
 Newest first.
 
+## 2026-12-02: follow-ups from the 0.4.0 review, checked against 0.5.0
+
+The full suite passed 317 of 317 (none skipped) after these changes, up from 310.
+
+| Promise | Test |
+| --- | --- |
+| A confirm approves automatically when the request already has a data loader and a site hook reads a relationship with the request, and leaves no transaction id on the caller's request | `test/auto-approve.test.ts`, `still approves when a site hook reads with the request...` (failed before the fix) |
+| Two confirms in a row on one request object both approve an adult whose hook reads earlier gifts, each in its own transaction, and no transaction id stays on the request | same file, `approves two requests in a row on one request object...` |
+| One request's transaction id never lands on another request that shares its data loader | same file, `keeps one request's transaction id off another request...` |
+| A help request dropped by the site-wide cap or a failed save is counted, a stored or never-offered one is not, and the rows hold no address or message | `test/sign-in-help.test.ts`, `dropped help requests` (first two tests) |
+| `droppedHelpCount` refuses a time that hasn't passed and answers `null` when the count can't be read | same group, third test |
+| `GET /signup/sign-in-help/dropped` answers managers of every site, and gives 403 to a manager of one site, a member and a signed-out visitor, and 400 to bad `hours`, without changing the count | same group, last test, and the setup test for the route |
+
+- **Checked, no change.** The built-in limiter still refuses more than it needs to in a burst right at a limit. It keeps the promise that matters, never allowing more than the limit, and `test/builtin.test.ts` (`never allows more than the limit...`, real parallel calls, repeated) covers it. An exact fix needs an atomic counter, which the plugin can't assume on every database, so the README keeps telling hosts how a limiter of their own should behave.
+- **Checked, no change.** The answer comes late when the checks plus the save take longer than `answerAfterMs`. The README's Answer time section says so. No test, since a slow database isn't something the suite can fake without a sleep.
+- **Skipped.** An admin screen for the dropped count: it would need a custom component to look after, so the count is a function and a managers-only endpoint.
+
 ## 2026-12-01: review fixes for 0.5.0 (security and leak check)
 
 The full suite passed 310 of 310 (none skipped) on 2026-12-01 after these fixes; the same suite had passed 302 of 302 twice before the admin button's tests and these were added. New tests:
