@@ -94,7 +94,7 @@ Exported from the package for host server code, and behind a new endpoint `POST 
 - The same refusals as the original send, in the same order where they apply: the mode (`closed`, `inviteOnly`, 403), the site-wide limit (`site`, 429 `busy`), then the per-email limit (`email`). Past the per-email limit, nothing is sent and the answer is the usual one, as in `submitSignup`. Resends count against the same `email` and `site` limits as requests, so a resend can't add to an address's hourly emails.
 - Then `holdAddress`, then `addressOutcome` with the stored email: an account now on the address sends `alreadyHasAccount` (item 8) and leaves the request; a decline or a hold does nothing; otherwise a new token replaces `tokenHash`, `tokenExpires` is set from `linkHours` (item 5), the earlier link stops working, and the `verify` email goes out with the stored locale and scope (item 4).
 - Answered after `answerAfterMs` through the same `answerOnTime`, with the email in the background and `waitUntil` as usual.
-- The answer is the same for a new link, an account, a decline and a hold: "Done. If this address can get a link, a new one is on its way." (see the open questions).
+- **Staff see the reason (owner choice, 2026-12-01).** The button is for managers only, so the answer says what happened: "A new link is on its way.", "Not sent: this address already has an account (they were told)." , "Not sent: this address is held." or "Not sent: this request was declined." This is the one place a held address is visible, and only to a manager who passed `isManager`. The public form still gives its single answer. Host server code that calls `resendSignup` gets the same specific message, so a host must not pass it on to a visitor.
 - **The endpoint** is for managers only: `isManager` must answer exactly `true`, otherwise 403 `forbidden`. It finds the request with `overrideAccess: false` and the manager's `req.user`, so a tenant plugin's access applies, and a request the manager can't read answers 404 `notFound`, the same as one that doesn't exist. It doesn't call `scopeFor`, since the admin may run on another host; the request keeps its stored scope.
 
 **The button**
@@ -115,7 +115,7 @@ Exported from the package for host server code, and behind a new endpoint `POST 
 - Mode `closed` and `invite-only` refuse as `submitSignup` does.
 - Site and email limits: refused or silent exactly as `submitSignup`, and a resend uses up one of the address's three emails an hour (a request then a resend then two more: the fourth sends nothing).
 - A limiter that throws refuses.
-- Held, an account now on the address, and a decline: same answer as a sent link, no new token, and for the account case only the `alreadyHasAccount` email.
+- Held, an account now on the address, and a decline: each gives its own message to the manager, no new token, and for the account case only the `alreadyHasAccount` email. A non-manager gets 403 and learns nothing about holds.
 - Answered no sooner than `answerAfterMs`; `waitUntil` called once.
 - Endpoint: signed out, a non-manager and a manager rule that answers `1` or throws each get 403; a manager gets 202; an unknown id and a request outside the manager's tenant both get the same 404.
 - Button (rendered with Testing Library in jsdom): has the accessible name "Send a new confirmation link" and the description; activates with Enter and with Space; sets `aria-disabled` while sending and ignores a second click; the status region announces the message; a network failure is announced through `role="alert"`; focus stays on the button; renders nothing for a request that isn't `unverified`.
@@ -253,8 +253,8 @@ recentFailureCount(payload: Payload, email: unknown, sinceMs: number): Promise<n
 
 About a week of building in all, with item 3 the largest.
 
-## Open questions for the owner
+## Decided by the owner (2026-12-01)
 
-1. Item 8: should an address whose account is still waiting get the existing-account email (recommended, worded for a waiting request), or keep getting nothing as in 0.4.0?
-2. Item 3: should staff pressing the button see one message for every case, held addresses included (recommended, so the admin doesn't show which addresses are held), or the specific outcome?
-3. Item 2: should a held address at confirm answer like an expired link and leave the request (recommended, so lifting the hold lets it continue), or decline the request?
+1. Item 8: an address whose account is still waiting gets the existing-account email, worded for a waiting request ("Yes, send it").
+2. Item 3: staff pressing the button see the reason, held addresses included ("Show the reason").
+3. Item 2: a held address at confirm answers like an expired link and the request is dropped, so lifting the hold lets a new request continue ("Expired-link answer, drop request").
