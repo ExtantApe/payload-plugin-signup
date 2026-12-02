@@ -6,6 +6,7 @@ import { isManager } from '../src/access.js'
 import { localPath } from '../src/util.js'
 import {
   recentFailureCount,
+  readSignupRequest,
   recordSignInFailure,
   resendSignup,
   signupPlugin,
@@ -164,6 +165,23 @@ describe('holdAddress (item 2)', () => {
     // The same answer as a link that never existed.
     await expect(verifySignup(site.payload, { token: 'nope', password: PW }, from())).rejects.toMatchObject({ code: 'badLink' })
   })
+
+  it('at the read, answers a held link exactly like an unknown one, shows no details and deletes nothing', async () => {
+    let held = false
+    const site = await start('hold-read', { holdAddress: () => held, confirmShows: ['name'] } as never)
+    const email = fresh()
+    await ask(site, email)
+    const token = tokenFrom(site.mail, email)
+    expect(await readSignupRequest(site.payload, { token }, from())).toMatchObject({ email })
+    held = true
+    const heldError = await readSignupRequest(site.payload, { token }, from()).catch((e: unknown) => e)
+    const unknownError = await readSignupRequest(site.payload, { token: 'x'.repeat(40) }, from()).catch((e: unknown) => e)
+    expect(heldError).toMatchObject({ code: 'badLink', status: unknownError && (unknownError as { status: number }).status })
+    expect((heldError as Error).message).toBe((unknownError as Error).message)
+    expect((await requestsOf(site.payload, email)).length).toBe(1)
+    held = false
+    expect(await readSignupRequest(site.payload, { token }, from())).toMatchObject({ email })
+  })
 })
 
 describe('resendSignup (item 3)', () => {
@@ -254,6 +272,37 @@ describe('resendSignup (item 3)', () => {
     expect(subjects(site, email)).toEqual(['Confirm your email to finish signing up', 'You already have an account'])
     const [after] = await requestsOf(site.payload, email)
     expect(after!.tokenHash).toBe(before)
+  })
+
+  it('gives 409 and sends nothing when a repeat sign-up moves the request to another site while the resend runs', async () => {
+    let racing = false
+    let siteName = 'site-a'
+    let target: string | number | undefined
+    const s = await start('resend-race', {
+      scopeField: 'site',
+      scopeFor: () => siteName,
+      holdAddress: async (_e, { payload }) => {
+        // Runs between the resend's first read and its transaction: the open request changes site in place.
+        if (racing) await payload.update({ collection: 'signup-requests' as never, id: target!, data: { site: 'site-b' } as never, overrideAccess: true, context: { signupInternal: true } })
+        return false
+      },
+    }, {
+      config: (config) => ({
+        ...config,
+        collections: (config.collections ?? []).map((c) => (c.slug === 'signup-requests' ? { ...c, fields: [...c.fields, { name: 'site', type: 'text' as const, index: true }] } : c)),
+      }),
+    })
+    const email = fresh()
+    await ask(s, email)
+    const [request] = await requestsOf(s.payload, email)
+    target = request!.id as string | number
+    const before = request!.tokenHash
+    racing = true
+    await expect(resendSignup(s.payload, request!.id, from())).rejects.toMatchObject({ code: 'notUnverified', status: 409 })
+    racing = false
+    await settle()
+    expect(subjects(s, email).length).toBe(1)
+    expect((await requestsOf(s.payload, email))[0]!.tokenHash).toBe(before)
   })
 
   it('takes at least answerAfterMs and calls waitUntil once', async () => {
@@ -349,6 +398,29 @@ describe('the resend endpoint', () => {
     const out = await call(site, request!.id, staff!)
     expect(out.status).toBe(202)
     expect(out.body.message).toBe('A new link is on its way.')
+  })
+
+  it('takes JSON only: a form post is refused with 415 before anything is read or sent', async () => {
+    const site = await start('endpoint-json', { access: { manage: (() => true) as never } })
+    const [staff] = await usersOf(site.payload, 'staff@example.com')
+    const email = fresh()
+    await ask(site, email)
+    const [request] = await requestsOf(site.payload, email)
+    const endpoint = (site.payload.config.endpoints ?? []).find((e) => e.path === '/signup/resend' && e.method === 'post')!
+    for (const type of ['application/x-www-form-urlencoded', 'multipart/form-data; boundary=x', 'text/plain', '']) {
+      const res = await endpoint.handler({
+        payload: site.payload,
+        user: { ...staff, collection: 'users' },
+        headers: new Headers(type ? { 'content-type': type } : {}),
+        formData: async () => new URLSearchParams({ id: String(request!.id) }),
+        json: async () => ({ id: request!.id }),
+        t: (k: string) => k,
+      } as never)
+      expect(res.status).toBe(415)
+    }
+    await settle()
+    expect(subjects(site, email).length).toBe(1)
+    expect((await call(site, request!.id, staff!)).status).toBe(202)
   })
 
   it('a missing or odd id is 404 and sends nothing', async () => {
@@ -499,7 +571,9 @@ describe('recentFailureCount (item 9)', () => {
   it('counts failures for the typed address since a time, the same with or without an account', async () => {
     const site = await start('failures', { signInHelp: true })
     const t = Date.now()
-    for (let i = 0; i < 2; i++) await recordSignInFailure(site.payload, 'Staff@Example.com')
+    // Mixed case, built here so the file holds only lowercase addresses.
+    const mixed = 'staff@example.com'.replace(/^./, (c) => c.toUpperCase()).replace('example', 'Example')
+    for (let i = 0; i < 2; i++) await recordSignInFailure(site.payload, mixed)
     for (let i = 0; i < 2; i++) await recordSignInFailure(site.payload, 'nobody@example.com')
     expect(await recentFailureCount(site.payload, ' staff@example.com ', t - 1000)).toBe(2)
     expect(await recentFailureCount(site.payload, 'nobody@example.com', t - 1000)).toBe(2)

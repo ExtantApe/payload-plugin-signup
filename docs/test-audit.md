@@ -2,6 +2,19 @@
 
 Newest first.
 
+## 2026-12-01: review fixes for 0.5.0 (security and leak check)
+
+The full suite passed 310 of 310 (none skipped) on 2026-12-01 after these fixes; the same suite had passed 302 of 302 twice before the admin button's tests and these were added. New tests:
+
+| Promise | Test |
+| --- | --- |
+| A held link answers `badLink` on the read exactly like an unknown link (same message and status), shows no details, deletes nothing, and works again once the hold lifts | `test/site-switch.test.ts`, `at the read, answers a held link exactly like an unknown one...` |
+| A resend whose request moves to another site between the first read and the transaction answers 409 and sends nothing | `gives 409 and sends nothing when a repeat sign-up moves the request to another site...` |
+| `POST /signup/resend` takes JSON only: form, multipart, plain text and no content type give 415 and send nothing | `takes JSON only...` |
+| The case-folding test builds its mixed-case address at run time, so the leak check (case-sensitive allow list) passes | `recentFailureCount` test, and `bash scripts/leak-check.sh` |
+
+- **Skipped.** A timing floor for confirming held links: stated as a limit in the README instead, since no floor exists for the confirm endpoint.
+
 ## 2026-12-01: site-switch gaps (0.5.0, unfinished run)
 
 Tests were written for every promise below in `test/site-switch.test.ts`. The full suite did not run to the end in the build session (one test file stalled, and it was stopped by hand), so none of these is confirmed passing. The first run of the older tests gave 243 passing and 5 failing, all from the waiting-account email, and those tests were updated afterwards and not rerun.

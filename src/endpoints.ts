@@ -159,6 +159,8 @@ export const signupEndpoints: Endpoint[] = [
     method: 'post',
     handler: async (req) => {
       try {
+        // JSON only: a form post from another site can't send this without a preflight the browser refuses.
+        if (!(req.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) throw new SignupError('unsupported', 'Send this as JSON.', 415)
         const o = req.payload.config.custom?.signup as ResolvedSignup
         if (!(await isManager(o, { req }))) throw new SignupError('forbidden', 'You can\'t do that.', 403)
         const id = (await body(req)).id

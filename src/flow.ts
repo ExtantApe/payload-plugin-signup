@@ -425,10 +425,13 @@ export async function resendSignup(payload: Payload, requestId: ID, req: Req = {
 
   const email = request.email as string
   const scope = (o.scopeField ? idOf(request[o.scopeField]) : null) as ID | null
-  const locale = typeof request.locale === 'string' ? request.locale : null
-  const name = typeof request.details?.name === 'string' ? request.details.name : undefined
   const answerAt = performance.now() + o.answerAfterMs
   const token = newToken()
+  // What the email carries comes from the request as it is inside the transaction, since a repeat sign-up for the
+  // address can change the open request in place after the first read above.
+  let locale: string | null = null
+  let name: string | undefined
+  const changed = () => new SignupError('notUnverified', 'That request changed while the link was being sent. Open it again and retry.', 409)
   const stored = (async (): Promise<{ result: Outcome | null; message: string }> => {
     if (!(await allowed(payload, 'email', email, r))) return { result: null, message: 'Not sent: too many sign-up emails for this address in the last hour. Try again later.' }
     const held = await isHeld(payload, email, scope, r)
@@ -439,6 +442,12 @@ export async function resendSignup(payload: Payload, requestId: ID, req: Req = {
       if (result.outcome === 'hasAccount') return { result, message: 'Not sent: this address already has an account (they were told).' }
       // Another request has taken the address's open place since the button was shown.
       if (result.open?.id !== request.id) throw new SignupError('notUnverified', 'Only a request that hasn\'t been confirmed yet can get a new link.', 409)
+      // Read it again here. A repeat sign-up updates the open request in place, so the same id can hold another site.
+      const current = (await payload.findByID({ collection: o.requests as CollectionSlug, id: request.id as ID, ...sys, disableErrors: true, req: rq }).catch(() => null)) as Doc | null
+      if (!current || current.status !== 'unverified' || current.email !== email) throw changed()
+      if ((o.scopeField ? idOf(current[o.scopeField]) : null) !== scope) throw changed()
+      locale = typeof current.locale === 'string' ? current.locale : null
+      name = typeof current.details?.name === 'string' ? current.details.name : undefined
       const data = { tokenHash: hashToken(payload.secret, token), tokenExpires: new Date(Date.now() + o.linkHours * HOUR).toISOString() }
       await payload.update({ collection: o.requests as CollectionSlug, id: request.id as ID, data: data as never, ...sys, context: internal, req: rq })
       return { result, message: 'A new link is on its way.' }
@@ -541,6 +550,8 @@ export async function readSignupRequest(
   const where: Where = { and: [{ tokenHash: { equals: hashToken(payload.secret, token) } }, { status: { equals: 'unverified' } }, ...scoped] }
   const request = ((await payload.find({ collection: o.requests as CollectionSlug, where, limit: 1, pagination: false, ...sys, req: asReq(payload, r) })).docs as Doc[])[0]
   if (!request || !request.tokenExpires || new Date(request.tokenExpires).getTime() < Date.now()) throw bad
+  // A held address answers as an expired link does and shows nothing. Reading never deletes: confirming drops the request.
+  if (await isHeld(payload, request.email as string, (o.scopeField ? idOf(request[o.scopeField]) : null) as ID | null, r)) throw bad
   const stored = (request.details ?? {}) as Record<string, unknown>
   const details: RequestDetail[] = []
   const listed = new Set(o.confirmShows)
