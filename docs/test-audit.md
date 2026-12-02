@@ -18,7 +18,8 @@ Tests were written for every promise below in `test/site-switch.test.ts`. The fu
 | `recentFailureCount` reads only, clamps, fails plainly, and no endpoint uses it | `recentFailureCount (item 9)` |
 | Local API creation works and `onApprove` gets the stored site | `two checks that need no new option` |
 
-- **Gaps.** The admin button and its jsdom tests (not built).
+- **Admin button (K969, added later the same day).** `test/client.test.tsx` runs in jsdom and covers: a real button naming the address, one POST of the id to `/api/signup/resend`, disabled plus `aria-busy` while sending with focus kept, the endpoint's reason shown in the polite status region (success and a 202 "Not sent"), a 403 or network failure in `role="alert"`, a double click sending once, and nothing rendered without an id (7 tests).
+- **Gaps.** The button has not run in a real Payload admin or browser, so the import map entry and the props Payload passes are unchecked. Focus ring, target size and contrast are set in code and not measured. Skipped as overkill: the page-address fallback for the id and the one read for the address.
 
 ## 2026-11-29: the site-wide help cap never shows
 

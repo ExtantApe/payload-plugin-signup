@@ -2,7 +2,7 @@
 
 ## 0.5.0 (not released)
 
-Eleven changes from the site-switch design (`docs/architecture/0001-site-switch-gaps.md`). Two behave differently for existing sites, and the admin button for resending is not built.
+Eleven changes from the site-switch design (`docs/architecture/0001-site-switch-gaps.md`). Two behave differently for existing sites.
 
 Changes to existing behavior:
 
@@ -18,9 +18,9 @@ New:
 - `locale` and `scope` in every email and staff notice, from the values stored on the request. `onApprove` gets `scope`.
 - `linkHours`, `recentFailureCount` (server code only, reads only), and the internal `addressOutcome` that `submitSignup` and `resendSignup` share.
 
-Not built: the `resendLink` admin button and the `./client` export. They need React and Testing Library, and the build session had less than 31 GB free, so nothing was installed.
+- `ResendLinkButton`, an admin button on the sign-up request's edit page (a `resendLink` field in the sidebar) that resends the link and shows the reason the endpoint gives. It comes from the new `./client` export, and `react` (`>=19`) is now a peer dependency. **Hosts must regenerate the import map with `payload generate:importmap` after upgrading.**
 
-Tested: new tests in `test/site-switch.test.ts` against an in-memory MongoDB replica set (see the counts in `docs/test-audit.md`), covering each item, the held and account refusals, the endpoint's 403 and 404 cases, and the two checks that need no new option. Not tested: the admin button (not built), a real browser, a real mail provider, SQL databases, and any real site.
+Tested: new tests in `test/site-switch.test.ts` against an in-memory MongoDB replica set (see the counts in `docs/test-audit.md`), covering each item, the held and account refusals, the endpoint's 403 and 404 cases, and the two checks that need no new option. The button has 7 jsdom tests in `test/client.test.tsx`: one send to `/api/signup/resend`, the busy state, the reason on success and on a refusal, an alert on failure, and a double click sending once. Not tested: the button in a real Payload admin or browser (so the import map entry and how Payload passes the id are unchecked), a screen reader, contrast in a real theme, a real mail provider, SQL databases, and any real site.
 
 ## 0.4.0 (2026-11-29)
 

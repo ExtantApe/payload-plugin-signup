@@ -54,6 +54,8 @@ export function requestsCollection(o: ResolvedSignup): CollectionConfig {
       { name: 'verifiedAt', type: 'date', admin: { readOnly: true, position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
       { name: 'decidedAt', type: 'date', index: true, admin: { readOnly: true, position: 'sidebar', date: { pickerAppearance: 'dayAndTime' } } },
       { name: 'decidedBy', type: 'relationship', relationTo: o.users as never, admin: { readOnly: true, position: 'sidebar', description: 'Empty when it was approved automatically (open sign-up, or the site\'s rule for automatic approval).' } },
+      // Staff resend a confirmation link from here. The host regenerates the import map (`payload generate:importmap`).
+      { name: 'resendLink', type: 'ui', admin: { position: 'sidebar', components: { Field: '@extantape/payload-plugin-signup/client#ResendLinkButton' } } },
       // What the site's checks set for the account (a minor flag, say): applied on confirming, read by nobody.
       { name: 'userData', type: 'json', admin: internal, access: { read: nobody } },
       { name: 'tokenHash', type: 'text', index: true, admin: internal, access: { read: nobody } },
