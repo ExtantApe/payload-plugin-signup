@@ -55,7 +55,8 @@
   },
   "peerDependencies": {
     "payload": "^3.80.0",
-    "react": ">=19"
+    "react": ">=19",
+    "@payloadcms/ui": "^3.80.0"
   },
   "devDependencies": {
     "@payloadcms/db-mongodb": "3.92.1",
@@ -72,5 +73,10 @@
     "react-dom": "^19.3.1",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0"
+  },
+  "peerDependenciesMeta": {
+    "@payloadcms/ui": {
+      "optional": true
+    }
   }
 }

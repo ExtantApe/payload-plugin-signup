@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import React from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const doc = vi.hoisted(() => ({ id: 'r1' as string | number | undefined, email: 'a@example.test' as string | undefined, status: 'unverified' as string | undefined }))
+vi.mock('@payloadcms/ui', () => ({
+  useDocumentInfo: () => ({ id: doc.id }),
+  useFormFields: (select: (s: [Record<string, { value?: unknown }>, unknown]) => unknown) =>
+    select([{ email: { value: doc.email }, status: { value: doc.status } }, undefined]),
+}))
 
 import { ResendLinkButton } from '../src/client/ResendLinkButton.js'
 
@@ -12,7 +19,9 @@ const stub = (impl: (url: string, init?: RequestInit) => Promise<Response>) => {
   return fn
 }
 const button = () => screen.getByRole('button')
+const ok = () => new Response(JSON.stringify({ ok: true, message: 'A new link is on its way.' }), { status: 202 })
 
+beforeEach(() => Object.assign(doc, { id: 'r1', email: 'a@example.test', status: 'unverified' }))
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
@@ -21,10 +30,11 @@ afterEach(() => {
 describe('ResendLinkButton', () => {
   it('is a real button that names the address, and sends the id once to the resend endpoint', async () => {
     const fetchMock = stub(() => answer({ ok: true, message: 'A new link is on its way.' }))
-    render(<ResendLinkButton id="r1" email="a@example.test" />)
+    render(<ResendLinkButton />)
     expect(button().tagName).toBe('BUTTON')
     expect(button().getAttribute('type')).toBe('button')
-    expect(button().textContent).toContain('a@example.test')
+    expect(button().textContent).toBe('Resend the confirmation link to a@example.test')
+    expect(screen.getByText('Sends a new link. The old one stops working.')).toBeTruthy()
     fireEvent.click(button())
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('A new link is on its way.'))
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -32,71 +42,98 @@ describe('ResendLinkButton', () => {
     expect(url).toBe('/api/signup/resend')
     expect(init?.method).toBe('POST')
     expect(JSON.parse(String(init?.body))).toEqual({ id: 'r1' })
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('alert').textContent).toBe('')
   })
 
-  it('is disabled and aria-busy while sending, then free again, with focus kept on the button', async () => {
+  it('uses aria-disabled (not disabled) while sending, keeps the address in the text and the focus, then frees up', async () => {
     let release: (r: Response) => void = () => {}
     stub(() => new Promise<Response>((r) => (release = r)))
-    render(<ResendLinkButton id="r1" email="a@example.test" />)
+    render(<ResendLinkButton />)
     button().focus()
     fireEvent.click(button())
-    await waitFor(() => expect(button().hasAttribute('disabled')).toBe(true))
-    expect(button().getAttribute('aria-busy')).toBe('true')
+    await waitFor(() => expect(button().getAttribute('aria-disabled')).toBe('true'))
+    expect(button().hasAttribute('disabled')).toBe(false)
+    expect(button().hasAttribute('aria-busy')).toBe(false)
+    expect(button().textContent).toBe('Sending the link to a@example.test…')
     expect(document.activeElement).toBe(button())
-    release(new Response(JSON.stringify({ ok: true, message: 'A new link is on its way.' }), { status: 202 }))
-    await waitFor(() => expect(button().hasAttribute('disabled')).toBe(false))
-    expect(button().getAttribute('aria-busy')).toBe('false')
+    release(ok())
+    await waitFor(() => expect(button().getAttribute('aria-disabled')).toBe('false'))
+    expect(button().textContent).toBe('Resend the confirmation link to a@example.test')
     expect(document.activeElement).toBe(button())
   })
 
   it('shows the specific reason when the endpoint refuses with a 202 "Not sent"', async () => {
     stub(() => answer({ ok: true, message: 'Not sent: this address is held.' }))
-    render(<ResendLinkButton id={7} email="a@example.test" />)
+    render(<ResendLinkButton />)
     fireEvent.click(button())
-    const status = await waitFor(() => {
-      const el = screen.getByRole('status')
-      expect(el.textContent).toBe('Not sent: this address is held.')
-      return el
-    })
-    expect(status.getAttribute('aria-live')).toBe('polite')
-    expect(screen.queryByRole('alert')).toBeNull()
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Not sent: this address is held.'))
+    expect(screen.getByRole('status').getAttribute('aria-live')).toBe('polite')
+    expect(screen.getByRole('alert').textContent).toBe('')
   })
 
-  it('shows the endpoint\'s error in an alert on a refusal status', async () => {
+  it('has the alert region from the start and fills it with the endpoint\'s error on a refusal status', async () => {
     stub(() => answer({ error: { code: 'forbidden', message: 'You can\'t do that.' } }, 403))
-    render(<ResendLinkButton id="r1" email="a@example.test" />)
+    render(<ResendLinkButton />)
+    const region = screen.getByRole('alert')
+    expect(region.textContent).toBe('')
     fireEvent.click(button())
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toContain('You can\'t do that.')
+    await waitFor(() => expect(region.textContent).toContain('You can\'t do that.'))
     expect(screen.getByRole('status').textContent).toBe('')
   })
 
-  it('shows an alert when the network fails, and allows another try', async () => {
+  it('fills the alert when the network fails, and allows another try', async () => {
     const fetchMock = stub(() => Promise.reject(new Error('offline')))
-    render(<ResendLinkButton id="r1" email="a@example.test" />)
+    render(<ResendLinkButton />)
     fireEvent.click(button())
-    expect((await screen.findByRole('alert')).textContent).toContain('Could not reach the server')
-    expect(button().hasAttribute('disabled')).toBe(false)
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Could not reach the server'))
+    expect(button().getAttribute('aria-disabled')).toBe('false')
     fireEvent.click(button())
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
   })
 
-  it('sends once on a double click', async () => {
+  it('sends once when clicked again while sending, even though the button is not disabled', async () => {
     let release: (r: Response) => void = () => {}
     const fetchMock = stub(() => new Promise<Response>((r) => (release = r)))
-    render(<ResendLinkButton id="r1" email="a@example.test" />)
+    render(<ResendLinkButton />)
     fireEvent.click(button())
     fireEvent.click(button())
     fireEvent.click(button())
-    release(new Response(JSON.stringify({ ok: true, message: 'A new link is on its way.' }), { status: 202 }))
+    release(ok())
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('on its way'))
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('renders nothing without a request id (a new document)', () => {
+  it('has a visible focus style and wraps long addresses', () => {
     stub(() => answer({}))
     const { container } = render(<ResendLinkButton />)
-    expect(container.innerHTML).toBe('')
+    expect(container.querySelector('style')?.textContent).toMatch(/\.signup-resend-button:focus-visible\{outline:3px/)
+    expect(container.querySelector('style')?.textContent).toContain('overflow-wrap:anywhere')
+    expect(container.querySelector('style')?.textContent).not.toContain('opacity')
+  })
+
+  it.each(['pending', 'approved', 'declined'])('shows only a note for a %s request, with no button', (status) => {
+    doc.status = status
+    stub(() => answer({}))
+    render(<ResendLinkButton />)
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByText('Only unconfirmed requests can get a new link.')).toBeTruthy()
+  })
+
+  it('renders nothing for a new document or before the status is known', () => {
+    stub(() => answer({}))
+    doc.id = undefined
+    const first = render(<ResendLinkButton />)
+    expect(first.container.innerHTML).toBe('')
+    first.unmount()
+    doc.id = 'r1'
+    doc.status = undefined
+    expect(render(<ResendLinkButton />).container.innerHTML).toBe('')
+  })
+
+  it('still names the button without an address', () => {
+    doc.email = undefined
+    stub(() => answer({}))
+    render(<ResendLinkButton />)
+    expect(button().textContent).toBe('Resend the confirmation link')
   })
 })

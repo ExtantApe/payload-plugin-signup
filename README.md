@@ -167,7 +167,7 @@ const { ok, message } = await resendSignup(payload, requestID, req)
 - It refuses as the form does (closed or invite-only, the site-wide limit) and counts against the same per-email limit, so a resend can't add to an address's three emails an hour. The held check and the address checks run as for a new request.
 - The answer is for staff and says what happened: "A new link is on its way.", "Not sent: this address is held.", "Not sent: this request was declined.", "Not sent: this address already has an account (they were told).", or "Not sent: too many sign-up emails for this address in the last hour. Try again later." **Don't pass it on to a visitor.**
 - `POST /api/signup/resend` with `{ id }` is for managers only (`access.manage` answering exactly `true`, else 403 `forbidden`). It reads the request as that manager, so a request they can't read answers 404 `notFound`, the same as one that doesn't exist. It answers 202.
-- **Admin button.** The request's edit page has a **Resend the confirmation link to <address>** button in the sidebar, for staff only. It shows the answer above in a status region, and an error in an alert. It is exported as `ResendLinkButton` from `@extantape/payload-plugin-signup/client` and needs `react` 19 or later. After installing or upgrading, run `payload generate:importmap`, or the admin can't find it. It has been tested in jsdom and not in a real admin or browser. Staff can also call the endpoint, or the function from your own code.
+- **Admin button.** The request's edit page has a **Resend the confirmation link to <address>** button in the sidebar, for staff only. It shows only for unconfirmed requests (others get a short note), and shows the answer above in a status region and an error in an alert. It is exported as `ResendLinkButton` from `@extantape/payload-plugin-signup/client` and needs `react` 19 or later and the admin's own `@payloadcms/ui`. After installing or upgrading, run `payload generate:importmap`, or the admin can't find it. It has been tested in jsdom, with Payload's hooks mocked, and not in a real admin or browser. Staff can also call the endpoint, or the function from your own code.
 - `linkHours` (1 to 168, default 48) replaces `verifyHours`, which still works and gives the same value. Giving both with different values stops startup.
 
 ## Sign-in help
@@ -234,7 +234,7 @@ The plugin's stored data and collections don't change. If one of your sign-up fi
 2. Expect an existing-account email for a person whose request is waiting for approval. It says the request is waiting and has no sign-in link. Sites with their own `alreadyHasAccount` email get `account.status` (`'active'` or `'pending'`) and should handle both.
 3. Every email and staff notice now carries `locale` (the language the person asked in, or `null`) and `scope` (the site, or `null`). Later emails use the values stored on the request, not those of whoever confirms or decides. `onApprove` also gets `scope`.
 4. The requests collection has a new `locale` field. On MongoDB nothing needs doing. On SQL, run your migration.
-5. Nothing needs the import map in this build, since there is no admin component yet.
+5. Run `payload generate:importmap`. The requests collection has a new admin button for resending a link, and the admin can't find it until the import map includes it.
 
 ## Checks
 
