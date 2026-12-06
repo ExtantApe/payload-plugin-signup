@@ -1,6 +1,6 @@
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
-import { buildConfig, getPayload, type Payload, type PayloadRequest } from 'payload'
+import { buildConfig, createLocalReq, getDataLoader, getPayload, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { signupPlugin, submitSignup, verifySignup, type CheckResult, type StaffNotice } from '../src/index.js'
@@ -22,7 +22,12 @@ let checkResult: CheckResult = {}
 let confirmResult: CheckResult = {}
 let approveThrows = false
 let approved: string[] = []
+/** When set, the users collection's own hook reads a document with the request it was given, as a site's hook may. */
+let hookReads = false
+/** The transaction id the hook saw on each call. */
+let hookSaw: unknown[] = []
 let admin: Doc
+let buddy: Doc | undefined
 
 const req = (extra: Doc = {}) => ({ headers: new Headers({ 'x-forwarded-for': '203.0.113.9' }), ...extra }) as Partial<PayloadRequest>
 const users = async (email: string) => (await payload.find({ collection: 'users', where: { email: { equals: email } }, depth: 0, overrideAccess: true })).docs as Doc[]
@@ -66,7 +71,8 @@ beforeAll(async () => {
         defaultFromName: 'Test',
         sendEmail: async (m: { to: string; subject: string; text: string }) => void mail.push({ to: m.to, subject: m.subject, text: m.text }),
       })) as never,
-      collections: [{ slug: 'users', auth: true, access: { read: () => true }, fields: [{ name: 'name', type: 'text' }, { name: 'role', type: 'text' }, { name: 'young', type: 'checkbox' }] }],
+      collections: [{ slug: 'users', auth: true, access: { read: () => true }, hooks: { afterChange: [async ({ doc, operation, req }: { doc: Doc; operation: string; req: PayloadRequest }) => { if (hookReads && operation === 'create') hookSaw.push(req.transactionID)
+        if (hookReads && operation === 'create') await req.payload.findByID({ collection: 'users', id: buddy!.id, depth: 1, overrideAccess: true, req }) }] }, fields: [{ name: 'name', type: 'text' }, { name: 'role', type: 'text' }, { name: 'young', type: 'checkbox' }, { name: 'friend', type: 'relationship', relationTo: 'users' }] }],
       admin: { user: 'users' },
       plugins: [
         signupPlugin({
@@ -93,6 +99,7 @@ beforeAll(async () => {
   for (const m of Object.values(models)) await m.createCollection().catch(() => undefined)
   for (const m of Object.values(models)) await m.ensureIndexes()
   admin = (await payload.create({ collection: 'users', data: { email: 'staff@example.com', password: 'staff password long', name: 'Staff', role: 'staff' } as never, overrideAccess: true })) as Doc
+  buddy = (await payload.create({ collection: 'users', data: { email: 'buddy@example.com', password: 'buddy password long', friend: admin.id } as never, overrideAccess: true })) as Doc
 }, 180_000)
 
 afterAll(async () => {
@@ -107,6 +114,8 @@ beforeEach(async () => {
   checkResult = {}
   confirmResult = {}
   approveThrows = false
+  hookReads = false
+  hookSaw = []
   approved = []
   mail.length = 0
   options().notifyStaff = STAFF
@@ -242,6 +251,63 @@ describe('automatic approval in approval mode', () => {
     expect(staffMail()[0]!.text).not.toContain('automatically')
     expect((await requests(email))[0]?.status).toBe('pending')
     expect((await users(email))[0]?.signupStatus).toBe('pending')
+  })
+
+  it('still approves when a site hook reads with the request, on a request that already has a data loader', async () => {
+    // Payload's data loader copies its batch's transaction id onto the request it was made for (it fills relationships). A copy of that
+    // request made for the confirm's transaction shares the loader, so the id used to land on the caller's request
+    // and stay there, and the confirm took it for a transaction of the caller's own and left the request waiting.
+    hookReads = true
+    const email = fresh()
+    await ask(email)
+    const mine = await createLocalReq({ context: {} } as never, payload)
+    getDataLoader(mine)
+    mine.headers = new Headers({ 'x-forwarded-for': '203.0.113.9' })
+    expect(mine.payloadDataLoader).toBeDefined()
+    expect(await verifySignup(payload, { token: tokenFrom(email), password: PW }, mine)).toEqual({ status: 'active' })
+    expect(mine.transactionID).toBeFalsy()
+    expect((await requests(email))[0]).toMatchObject({ status: 'approved', decidedBy: null })
+    expect(approved).toEqual([email])
+  })
+
+  it('approves two requests in a row on one request object, each an adult with earlier gifts, and never carries a transaction id from one to the next', async () => {
+    hookReads = true
+    const mine = await createLocalReq({ context: {} } as never, payload)
+    getDataLoader(mine)
+    mine.headers = new Headers({ 'x-forwarded-for': '203.0.113.9' })
+    const emails = [fresh(), fresh()]
+    for (const email of emails) await ask(email)
+    for (const email of emails) {
+      expect(await verifySignup(payload, { token: tokenFrom(email), password: PW }, mine)).toEqual({ status: 'active' })
+      expect(mine.transactionID).toBeFalsy()
+      expect((await requests(email))[0]).toMatchObject({ status: 'approved', decidedBy: null })
+    }
+    expect(approved).toEqual(emails)
+    // Each confirm ran in a transaction of its own.
+    expect(hookSaw).toHaveLength(2)
+    expect(hookSaw.every(Boolean)).toBe(true)
+    expect(new Set(hookSaw.map(String)).size).toBe(2)
+  })
+
+  it('keeps one request\'s transaction id off another request that shares its data loader', async () => {
+    hookReads = true
+    const first = await createLocalReq({ context: {} } as never, payload)
+    getDataLoader(first)
+    first.headers = new Headers({ 'x-forwarded-for': '203.0.113.9' })
+    // A host that hands one loader to several requests.
+    const second = await createLocalReq({ context: {} } as never, payload)
+    second.payloadDataLoader = first.payloadDataLoader
+    second.headers = new Headers({ 'x-forwarded-for': '203.0.113.10' })
+    const [a, b] = [fresh(), fresh()]
+    await ask(a)
+    await ask(b)
+    expect(await verifySignup(payload, { token: tokenFrom(a), password: PW }, first)).toEqual({ status: 'active' })
+    expect(first.transactionID).toBeFalsy()
+    expect(second.transactionID).toBeFalsy()
+    expect(await verifySignup(payload, { token: tokenFrom(b), password: PW }, second)).toEqual({ status: 'active' })
+    expect(first.transactionID).toBeFalsy()
+    expect(second.transactionID).toBeFalsy()
+    expect(new Set(hookSaw.map(String)).size).toBe(2)
   })
 
   it('does not approve a request staff decided in the same moment', async () => {

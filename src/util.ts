@@ -207,6 +207,9 @@ export async function transaction<T>(payload: Payload, req: Req | undefined, fn:
   if (req) req.context ??= {}
   const base = { ...(req ?? {}), headers: req?.headers, payload } as Req
   if (base.transactionID) return fn(base)
+  // The copy gets a data loader of its own. Payload's loader writes its batch's transaction id onto the request it was
+  // made for, so a loader shared with the caller's request would leave this transaction's id on the caller's request.
+  delete (base as { payloadDataLoader?: unknown }).payloadDataLoader
   const id = (await payload.db.beginTransaction?.()) ?? undefined
   const r = { ...base, transactionID: id } as Req
   try {
@@ -240,7 +243,12 @@ export async function retryWriteConflict<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** The request Payload operations want, from a partial one. The copy keeps `headers`, a getter a spread would drop. */
-export const asReq = (payload: Payload, req: Req) => ({ ...req, headers: req.headers, payload }) as PayloadRequest
+export const asReq = (payload: Payload, req: Req) => {
+  const copy = { ...req, headers: req.headers, payload } as PayloadRequest
+  // Not the original's data loader: it would write its transaction id onto the original (see `transaction`).
+  delete (copy as { payloadDataLoader?: unknown }).payloadDataLoader
+  return copy
+}
 
 /**
  * The request itself, never a copy: a spread drops the getters of the request Payload made (`headers` among them),
