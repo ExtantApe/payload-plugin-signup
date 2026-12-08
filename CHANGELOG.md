@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Tests for links in the default emails.** The HTML of the default emails turns only `http://` and `https://` addresses into links. New tests check that other schemes and protocol-relative addresses stay plain escaped text, in every default email that carries a configured link or a staff note, and that quotes in a linked address can't add an attribute. No change to the plugin's code.
+
+Tested: the full suite passes, 322 of 322 (5 new in `test/links.test.ts`, no database), with typecheck, build and the leak check. With the link pattern widened to any scheme, 3 of the new tests fail. Not tested: how a real mail client shows these emails.
+
 - **Fix: automatic approval was skipped when a site's own hook read with the request.** Payload's data loader copies the transaction id of its batch onto the request it was made for. The confirm's transaction ran on a copy of the caller's request that shared that loader, so a hook of the site's (one that fills a relationship, say) left the transaction's id on the caller's own request. Once the confirm committed, Sign-up took that id for a transaction the caller had opened, and left the request waiting for staff. The copies now get a loader of their own, so two confirms in a row on one request object each approve, and no transaction id passes from one request to another.
 - **Dropped help requests are counted.** A help request that would have been stored but wasn't (the site-wide cap reached or unreadable, or the save failing) adds a row of kind `dropped` to `sign-in-failures`: a fixed key and the time, no address, no message, kept 7 days. New `droppedHelpCount(payload, sinceMs)` and a managers-only `GET /api/signup/sign-in-help/dropped?hours=` (1 to 168, default 24), which answers 403 to a manager of one site when `scopeField` is set.
 - README: the rate-limit line now says exactly what a broken limiter does for the help cap, and the sign-in help section asks hosts to put `verifyHuman` or another bot check in front of the help form.
