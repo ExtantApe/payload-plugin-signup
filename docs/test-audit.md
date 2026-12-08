@@ -2,6 +2,20 @@
 
 Newest first.
 
+## 2026-12-08: links in the default emails (K892)
+
+The default emails' HTML makes links of web addresses in their text, and some of that text is configured (`urls`) or written by staff (a decline note). Signup stores no link field of its own, so the stored-link checks other plugins have (writes refused, old values read as null) don't apply here.
+
+| Promise | Test |
+| --- | --- |
+| Only `http://` and `https://` addresses become anchors; the text copy is unchanged | `test/links.test.ts`, `links http and https addresses` |
+| `javascript:`, `vbscript:`, `data:`, mixed case, hidden tabs, newlines and control characters, and protocol-relative addresses never become anchors | `never links any other scheme or a protocol-relative address` |
+| A value that hides an https address after another scheme links only the https part | `links only the https part of a value that starts with another scheme` |
+| Quotes and angle brackets in a linked address stay escaped | `keeps quotes and brackets in a linked address escaped` |
+| Every default email that carries a link or a note keeps unsafe values as text | `keeps bad values as text in every default email with a link or a note` |
+
+The full suite passed 322 of 322, up from 317. Gaps added: the 5 tests above. With the link pattern widened to any scheme, 3 fail. Gaps skipped: a site's own email templates (passed as `emails`, the site's to test), and how real mail clients render the HTML.
+
 ## 2026-12-02: follow-ups from the 0.4.0 review, checked against 0.5.0
 
 The full suite passed 317 of 317 (none skipped) after these changes, up from 310.
