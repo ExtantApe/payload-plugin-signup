@@ -8,11 +8,11 @@ The default emails' HTML makes links of web addresses in their text, and some of
 
 | Promise | Test |
 | --- | --- |
-| Only `http://` and `https://` addresses become anchors; the text copy is unchanged | `test/links.test.ts`, `makes an anchor of an http or https address only` |
-| `javascript:`, `vbscript:`, `data:`, mixed case, hidden tabs, newlines and control characters, and protocol-relative addresses never become anchors | `never makes an anchor of an unsafe scheme...` |
-| A value that hides an https address after another scheme links only the https part | `links only the https part...` |
-| Quotes and angle brackets in a linked address stay escaped | `keeps quotes and angle brackets inside a linked address escaped...` |
-| Every default email that carries a link or a note keeps unsafe values as text | `keeps every unsafe value as text in each default email...` |
+| Only `http://` and `https://` addresses become anchors; the text copy is unchanged | `test/links.test.ts`, `links http and https addresses` |
+| `javascript:`, `vbscript:`, `data:`, mixed case, hidden tabs, newlines and control characters, and protocol-relative addresses never become anchors | `never links any other scheme or a protocol-relative address` |
+| A value that hides an https address after another scheme links only the https part | `links only the https part of a value that starts with another scheme` |
+| Quotes and angle brackets in a linked address stay escaped | `keeps quotes and brackets in a linked address escaped` |
+| Every default email that carries a link or a note keeps unsafe values as text | `keeps bad values as text in every default email with a link or a note` |
 
 The full suite passed 322 of 322, up from 317. Gaps added: the 5 tests above. With the link pattern widened to any scheme, 3 fail. Gaps skipped: a site's own email templates (passed as `emails`, the site's to test), and how real mail clients render the HTML.
 
