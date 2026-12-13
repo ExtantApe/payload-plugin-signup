@@ -114,7 +114,11 @@ export type LimitKind = 'address' | 'email' | 'site' | 'verify' | 'help' | 'help
 /** Returns true to allow. Throwing, or anything else, refuses (fail closed). */
 export type RateLimit = (kind: LimitKind, key: string, req: Req) => boolean | Promise<boolean>
 
+export type PageColors = { background?: string; text?: string; accent?: string; muted?: string }
+
 export type SignupPluginOptions = {
+  /** Colors the plugin's own pages only. Color Theory's `pageColors(theme)` fits this option. */
+  pageTheme?: { light?: PageColors; dark?: PageColors }
   /** The auth collection accounts are made in. Default: `config.admin.user`, else `users`. */
   users?: string
   /** Slugs. Defaults: `signup-requests`, `signup-settings` (a global), `signup-attempts`, and with `signInHelp`, `sign-in-failures` and `sign-in-help`. */

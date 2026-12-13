@@ -268,6 +268,19 @@ type Check = (args: { data; answers; email; req: PayloadRequest; payload }) =>
 
 Error codes: `notUnverified`, `forbidden`, `notFound`, `closed`, `inviteOnly`, `email`, `details` (details that can't be accepted; the message names the fields when it can), `password`, `passwordMismatch` (the page only), `refused`, `checkFailed`, `human`, `busy`, `badLink`, `hasAccount` (an account was made for the address since they asked), `unavailable` (a help request that couldn't be taken). The same functions are exported for your own pages: `submitSignup`, `verifySignup`, `currentMode`, and `readSignupRequest` to show what was asked for on your confirm page (it only reads; the link still works). The confirm page shows only the email and the fields you list in `confirmShows` (default none), because a mistyped address sends the link to a stranger. Hidden fields and fields with their own read access never show.
 
+### Colors for the standalone pages
+
+Set `pageTheme` to give the plugin's own pages light and dark colors. Each entry and color is optional.
+
+```ts
+pageTheme: {
+  light: { background: '#ffffff', text: '#1a1a1a', accent: '#1a4d2e' },
+  dark: { background: '#121212', text: '#eeeeee', accent: '#8fd8ac' },
+}
+```
+
+Color Theory's `pageColors(theme)` from `@extantape/payload-plugin-color-theory/core` fits directly. Extra keys such as `muted` are ignored. Colors must be three- or six-digit hex strings. A missing color takes the built-in color (in dark, the light palette's color). A palette with any invalid color falls back whole: the built-in colors for light, the light palette for dark. The plugin uses your colors as given and does not check their contrast, so check them yourself, in particular an exact-mode Color Theory accent, which fills the button. Leaving `pageTheme` unset keeps the original colors. The password error text keeps its own red (`#b00020`, and `#ff8a80` on dark systems) whatever the theme, so check it against your background. Any `pageTheme` object replaces the plugin's own colors on dark systems too, so give a `dark` palette if you want them to differ. A `pageTheme` with a getter that throws stops startup. The themed pages have yet to be viewed in a browser.
+
 ## Access
 
 `access.manage` decides who manages sign-up, and only an answer of exactly `true`, for a signed-in

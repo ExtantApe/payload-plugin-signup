@@ -3,7 +3,7 @@ import type { Endpoint, PayloadRequest } from 'payload'
 import { isManager } from './access.js'
 import { currentMode, readSignupRequest, type RequestDetail, resendSignup, submitSignup, verifySignup } from './flow.js'
 import { droppedHelpCount, requestSignInHelp } from './signInHelp.js'
-import type { ResolvedSignup } from './types.js'
+import type { ResolvedSignup, SignupPluginOptions } from './types.js'
 import { safeError, SignupError } from './util.js'
 
 /** A JSON answer. `setCookies` are the cookies the site's checks asked for, set on this response. */
@@ -28,14 +28,49 @@ const body = async (req: PayloadRequest): Promise<Record<string, unknown>> => {
 }
 
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+const hexColor = (value: unknown) => (typeof value === 'string' && /^#[0-9a-f]{3}$|^#[0-9a-f]{6}$/i.test(value) ? value : undefined)
+type PagePalette = { background: string; text: string; accent: string }
+// One palette. Any invalid value sends the whole palette to its fallback, so a bad value can't pair a host color with a default.
+const pagePalette = (colors: unknown, fallback: PagePalette): PagePalette => {
+  const o = colors && typeof colors === 'object' ? (colors as Record<string, unknown>) : {}
+  const given = [o.background, o.text, o.accent]
+  if (given.some((v) => v !== undefined && hexColor(v) === undefined)) return fallback
+  return { background: hexColor(given[0]) ?? fallback.background, text: hexColor(given[1]) ?? fallback.text, accent: hexColor(given[2]) ?? fallback.accent }
+}
+
+const pageStyles = (given: SignupPluginOptions['pageTheme']) => {
+  const theme = given && typeof given === 'object' && !Array.isArray(given) ? given : undefined
+  const light = pagePalette(theme?.light, { background: '#fff', text: '#1a1a1a', accent: '#1a4d2e' })
+  const dark = pagePalette(theme?.dark, light)
+  const { background, text, accent } = light
+  // Only ask for dark browser controls when the dark palette really differs from the light one.
+  const scheme = JSON.stringify(dark) !== JSON.stringify(light) ? 'color-scheme:light dark;' : ''
+
+  return (
+    (theme ? `:root{${scheme}--bg:${background};--ink:${text};--accent:${accent}}` : '') +
+    `body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:${theme ? 'var(--ink)' : text};background:${theme ? 'var(--bg)' : background}}` +
+    'button{font:inherit;padding:.6rem 1.2rem;border-radius:.4rem;border:0;' +
+    (theme ? 'background:var(--accent);border-color:var(--accent);color:var(--bg);' : `background:${accent};color:${background};`) +
+    'cursor:pointer}' +
+    `button:focus-visible,input:focus-visible{outline:3px solid ${theme ? 'var(--ink)' : '#f2a900'};outline-offset:2px}` +
+    'dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem}dt{font-weight:600}dd{margin:0}input{font:inherit;padding:.5rem;width:100%;max-width:20rem;box-sizing:border-box}.error{color:#b00020;font-weight:600}@media (prefers-color-scheme:dark){.error{color:#ff8a80}}' +
+    (theme
+      ? `@media (prefers-color-scheme: dark){:root{--bg:${dark.background};--ink:${dark.text};--accent:${dark.accent}}}`
+      : '@media (prefers-color-scheme:dark){body{background:#121212;color:#eee}}')
+  )
+}
+
 /** A bare page for sites without their own: readable, keyboard-friendly, no scripts. */
-const page = (title: string, inner: string, status = 200, setCookies: string[] = []) =>
-  withSetCookies(new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escape(title)}</title>` +
-      '<style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#1a1a1a;background:#fff}button{font:inherit;padding:.6rem 1.2rem;border-radius:.4rem;border:0;background:#1a4d2e;color:#fff;cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid #f2a900;outline-offset:2px}dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem}dt{font-weight:600}dd{margin:0}input{font:inherit;padding:.5rem;width:100%;max-width:20rem;box-sizing:border-box}.error{color:#b00020;font-weight:600}@media (prefers-color-scheme:dark){.error{color:#ff8a80}}@media (prefers-color-scheme:dark){body{background:#121212;color:#eee}}</style>' +
-      `</head><body><main><h1>${escape(title)}</h1>${inner}</main></body></html>`,
-    { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } },
-  ), setCookies)
+const makePage = (theme: SignupPluginOptions['pageTheme']) => {
+  const styles = pageStyles(theme)
+  return (title: string, inner: string, status = 200, setCookies: string[] = []) =>
+    withSetCookies(new Response(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escape(title)}</title>` +
+        `<style>${styles}</style>` +
+        `</head><body><main><h1>${escape(title)}</h1>${inner}</main></body></html>`,
+      { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } },
+    ), setCookies)
+}
 /** Set the cookies the site's checks asked for on this response. */
 function withSetCookies(res: Response, setCookies: string[] = []) {
   for (const cookie of setCookies) res.headers.append('Set-Cookie', cookie)
@@ -64,7 +99,7 @@ const confirmForm = (req: PayloadRequest, token: string, shown: { email: string;
   )
 }
 
-export const signupEndpoints: Endpoint[] = [
+const buildSignupEndpoints = (page: ReturnType<typeof makePage>): Endpoint[] => [
   {
     // What the form should show: open to requests or not, and the message when it isn't.
     path: '/signup/mode',
@@ -175,6 +210,10 @@ export const signupEndpoints: Endpoint[] = [
     },
   },
 ]
+
+export const signupEndpoints = buildSignupEndpoints(makePage(undefined))
+export const makeSignupEndpoints = (theme: SignupPluginOptions['pageTheme']): Endpoint[] =>
+  theme ? buildSignupEndpoints(makePage(theme)) : signupEndpoints
 
 /** Added only with `signInHelp`. The answer is the same whether or not the request was stored. */
 export const signInHelpEndpoints: Endpoint[] = [

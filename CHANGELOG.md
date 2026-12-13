@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Optional `pageTheme` for the standalone pages.** Security release: no. Host action: none. It sets light and dark colors (hex only) for the confirmation form and its result pages, and Color Theory's `pageColors(theme)` fits. A palette with any invalid color falls back whole (light to the built-in colors, dark to the light palette), so a bad value can't pair a host color with a built-in one. A valid but partial palette can still read badly, for example a dark palette with only a light `text` keeps the light background. The plugin uses your colors as given and does not check their contrast; check an exact-mode Color Theory accent yourself. With no option the pages are unchanged. Tested: 13 tests in `test/pageTheme.test.ts` (default page unchanged, both palettes, partial and invalid palettes, odd theme values, form, retry and result pages). Not tested: in a browser, or with Color Theory running.
+
 - **Tests for links in the default emails.** The HTML of the default emails turns only `http://` and `https://` addresses into links. New tests check that other schemes and protocol-relative addresses stay plain escaped text, in every default email that carries a configured link or a staff note, and that quotes in a linked address can't add an attribute. No change to the plugin's code.
 
 Tested: the full suite passes, 322 of 322 (5 new in `test/links.test.ts`, no database), with typecheck, build and the leak check. With the link pattern widened to any scheme, 3 of the new tests fail. Not tested: how a real mail client shows these emails.
