@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-12-13: pageTheme for the standalone pages (K1011)
+
+- Added `test/pageTheme.test.ts` (13 tests): the default expired-link page pinned byte for byte, light and dark variables, partial palettes, invalid values (script break-out, a color name, `rgb()`, a CSS break-out, a number, a 10,000-character string), a bad dark palette falling back to the light palette whole, theme values that are not objects, and the form, password retry and result pages.
+- Skipped: browser rendering and contrast checks (the plugin does not check contrast and the README says so).
+
 ## 2026-12-08: links in the default emails (K892)
 
 The default emails' HTML makes links of web addresses in their text, and some of that text is configured (`urls`) or written by staff (a decline note). Signup stores no link field of its own, so the stored-link checks other plugins have (writes refused, old values read as null) don't apply here.

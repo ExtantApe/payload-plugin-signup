@@ -11,6 +11,7 @@ export type {
   EmailContext,
   Emails,
   LimitKind,
+  PageColors,
   RateLimit,
   RequestStatus,
   SignInHelpOptions,

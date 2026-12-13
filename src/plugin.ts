@@ -2,7 +2,7 @@ import { APIError, AuthenticationError, Forbidden, LockedAuth, type Access, type
 
 import { attemptsCollection, failuresCollection, helpCollection, requestsCollection, settingsGlobal, signupStatusField } from './collections.js'
 import { defaultEmails } from './emails.js'
-import { signInHelpEndpoints, signupEndpoints } from './endpoints.js'
+import { makeSignupEndpoints, signInHelpEndpoints } from './endpoints.js'
 import { flushAfterCommit } from './flow.js'
 import { MODES, type ResolvedSignup, type SignupMode, type SignupPluginOptions } from './types.js'
 import { recordSignInFailure } from './signInHelp.js'
@@ -164,7 +164,7 @@ export const signupPlugin =
       custom: { ...config.custom, signup: o },
       collections: [...collections.map((c) => (c.slug === users ? withStatus : c)), requests, attemptsCollection(o), ...(o.signInHelp ? [failuresCollection(o), helpCollection(o)] : [])],
       globals: [...(config.globals ?? []), settingsGlobal(o)],
-      endpoints: [...(config.endpoints ?? []), ...signupEndpoints, ...(o.signInHelp ? signInHelpEndpoints : [])],
+      endpoints: [...(config.endpoints ?? []), ...makeSignupEndpoints(options.pageTheme), ...(o.signInHelp ? signInHelpEndpoints : [])],
       // Checked on the finished config, so a field or index another plugin adds counts too, then on the database.
       onInit: async (payload) => {
         await refuseUnique(payload)
