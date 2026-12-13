@@ -54,7 +54,8 @@ describe('standalone page theme', () => {
         light: { background: color, text: color, accent: color },
         dark: { background: color, text: color, accent: color },
       } })).text()
-      expect(html).toContain(':root{color-scheme:light dark;--bg:#fff;--ink:#1a1a1a;--accent:#1a4d2e}')
+      expect(html).toContain(':root{--bg:#fff;--ink:#1a1a1a;--accent:#1a4d2e}')
+      expect(html).not.toContain('color-scheme:light dark')
       expect(html).toContain('@media (prefers-color-scheme: dark){:root{--bg:#fff;--ink:#1a1a1a;--accent:#1a4d2e}}')
       expect(html).not.toContain(`:${String(value)}`)
       expect(html).not.toContain(`:${String(value)};`)
@@ -109,5 +110,6 @@ describe('standalone page theme', () => {
     const plain = await (await verifyPage({})).text()
     for (const odd of [true, 1, 'x', ['#fff'], () => 1]) expect(await (await verifyPage({ pageTheme: odd as never })).text()).toBe(plain)
     expect(await (await verifyPage({ pageTheme: { light: { accent: '#456' } } })).text()).not.toContain('color-scheme:light dark')
+    for (const dark of [{}, [], { background: 'red' }]) expect(await (await verifyPage({ pageTheme: { dark: dark as never } })).text()).not.toContain('color-scheme:light dark')
   })
 })

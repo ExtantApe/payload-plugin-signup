@@ -43,7 +43,8 @@ const pageStyles = (given: SignupPluginOptions['pageTheme']) => {
   const light = pagePalette(theme?.light, { background: '#fff', text: '#1a1a1a', accent: '#1a4d2e' })
   const dark = pagePalette(theme?.dark, light)
   const { background, text, accent } = light
-  const scheme = theme?.dark && typeof theme.dark === 'object' ? 'color-scheme:light dark;' : ''
+  // Only ask for dark browser controls when the dark palette really differs from the light one.
+  const scheme = JSON.stringify(dark) !== JSON.stringify(light) ? 'color-scheme:light dark;' : ''
 
   return (
     (theme ? `:root{${scheme}--bg:${background};--ink:${text};--accent:${accent}}` : '') +
