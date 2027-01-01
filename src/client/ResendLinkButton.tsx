@@ -66,10 +66,10 @@ export function ResendLinkButton({ apiRoute = '/api', resendPath = '/signup/rese
   return (
     <div style={{ margin: '0 0 1rem' }}>
       <style>{css}</style>
-      <button type="button" className="signup-resend-button" onClick={send} aria-disabled={busy}>
-        {busy ? `Sending the link${to}…` : `Resend the confirmation link${to}`}
+      <button type="button" className="signup-resend-button" onClick={send} aria-disabled={busy} aria-label={address ? (busy ? `Sending… to ${address}` : `Resend link to ${address}`) : undefined}>
+        {busy ? 'Sending…' : 'Resend link'}
       </button>
-      <p style={{ margin: '0.5rem 0 0' }}>Sends a new link. The old one stops working.</p>
+      <p style={{ margin: '0.5rem 0 0', overflowWrap: 'anywhere' }}>Sends a new link{to}. The old one stops working.</p>
       <div role="status" aria-live="polite" style={{ marginTop: '0.5rem' }}>
         {result && result.kind !== 'error' ? `${result.kind === 'ok' ? 'Sent: ' : 'Not sent: '}${result.text.replace(/^not sent:\s*/i, '')}` : ''}
       </div>
