@@ -35,7 +35,7 @@ describe('ResendLinkButton', () => {
     expect(button().getAttribute('type')).toBe('button')
     expect(button().textContent).toBe('Resend link')
     expect(button().getAttribute('aria-label')).toBe('Resend link to a@example.test')
-    expect(screen.getByText('Sends a new link. The old one stops working.')).toBeTruthy()
+    expect(screen.getByText('Sends a new link to a@example.test. The old one stops working.')).toBeTruthy()
     fireEvent.click(button())
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('A new link is on its way.'))
     expect(fetchMock).toHaveBeenCalledTimes(1)
